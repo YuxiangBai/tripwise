@@ -1,0 +1,58 @@
+"""One day in local NYC time. Clock times are minutes since midnight."""
+
+from dataclasses import dataclass
+
+MODES = frozenset({"walk", "subway", "taxi"})
+
+
+@dataclass(frozen=True)
+class Place:
+    name: str
+    duration_minutes: int
+    admission_cents: int
+    opens_minute: int = 0
+    closes_minute: int = 24 * 60
+
+    def __post_init__(self):
+        if self.duration_minutes <= 0 or self.admission_cents < 0:
+            raise ValueError("Visit duration must be positive and admission nonnegative.")
+        if not 0 <= self.opens_minute < self.closes_minute <= 24 * 60:
+            raise ValueError("Opening hours must fit within one day.")
+
+
+@dataclass(frozen=True)
+class TravelOption:
+    mode: str
+    minutes: int
+    fare_cents: int = 0
+
+    def __post_init__(self):
+        if self.mode not in MODES or self.minutes < 0 or self.fare_cents < 0:
+            raise ValueError("Check the travel mode, duration and fare.")
+
+
+@dataclass(frozen=True)
+class Visit:
+    place: Place
+    start_minute: int
+
+    @property
+    def end_minute(self) -> int:
+        return self.start_minute + self.place.duration_minutes
+
+
+@dataclass(frozen=True)
+class DayRequest:
+    start_minute: int
+    end_minute: int
+    budget_cents: int
+    allowed_modes: frozenset[str] = MODES
+    must_visit: str | None = None
+    excluded: frozenset[str] = frozenset()
+    reservation: Visit | None = None
+
+    def __post_init__(self):
+        if not 0 <= self.start_minute <= self.end_minute <= 24 * 60:
+            raise ValueError("The request must fit within one day.")
+        if self.budget_cents < 0 or not self.allowed_modes <= MODES:
+            raise ValueError("Check the budget and allowed modes.")
