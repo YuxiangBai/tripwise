@@ -1,0 +1,126 @@
+"""Generate a single day by inserting one optional place at a time."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from fractions import Fraction
+from itertools import permutations
+
+from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
+from tripwise.models import DayRequest, Place
+from tripwise.scoring import Scoring
+
+
+@dataclass(frozen=True)
+class Insertion:
+    place: Place
+    position: int
+    score_gain: int
+    added_minutes: int
+
+
+@dataclass(frozen=True)
+class Plan:
+    schedule: Schedule
+    score: int
+    insertions: tuple[Insertion, ...] = ()
+
+
+def candidate_stops(
+    day: DayRequest, places: Mapping[str, Place], ratings: Mapping[str, int]
+) -> tuple[list[str], list[Place]]:
+    """Both search stages use the same required IDs and rated optional places."""
+    required = []
+    if day.must_visit is not None:
+        required.append(day.must_visit)
+    if day.reservation and day.reservation.place.key not in required:
+        required.append(day.reservation.place.key)
+
+    optional = [
+        place for key, place in sorted(places.items())
+        if key not in required and key not in day.excluded and ratings.get(place.category, 0)
+    ]
+    return required, optional
+
+
+def fill_gaps(
+    start: Schedule,
+    scoring: Scoring,
+    origin: str,
+    optional: list[Place],
+    travel: TravelTable,
+) -> Plan:
+    """Insert rated stops while keeping the order of the starting visits."""
+    day = scoring.day
+    current = Plan(start, scoring.score(start))
+    while True:
+        order = [leg.visit.place for leg in current.schedule.legs]
+        best = None
+        best_rank = None
+        for place in optional:
+            if place in order:
+                continue
+            for i in range(len(order) + 1):
+                trial = order[:i] + [place] + order[i:]
+                schedule = evaluate_route(day, origin, trial, travel, penalty=scoring.penalty)
+                if isinstance(schedule, Conflict):
+                    continue
+
+                score = scoring.score(schedule)
+                gain = score - current.score
+                # If a rated visit fits, offer at least one stop even on an expensive day.
+                if gain <= 0 and order:
+                    continue
+                added = schedule.finish_minute(day) - current.schedule.finish_minute(day)
+                # Filling a wait before a booking can add zero minutes to the day.
+                rate = Fraction(gain, max(1, added)) if gain > 0 else Fraction(gain)
+                rank = (rate, gain, -schedule.total_cents, -added)
+                if best_rank is None or rank > best_rank:
+                    step = Insertion(place, i, gain, added)
+                    best = Plan(schedule, score, current.insertions + (step,))
+                    best_rank = rank
+
+        if best is None:
+            return current
+        current = best
+
+
+def plan_day(
+    day: DayRequest,
+    origin: str,
+    places: Mapping[str, Place],
+    travel: TravelTable,
+    ratings: Mapping[str, int],
+    *,
+    style: str | None = "balanced",
+) -> Plan | Conflict:
+    """Try both orders of required stops, then grow each feasible route.
+
+    Use the same ID keys for places, travel, must_visit and excluded.
+    A missing category rating means zero interest. Required stops still apply.
+    """
+    scoring = Scoring(day, ratings, style)
+    required, optional = candidate_stops(day, places, ratings)
+
+    for key in required:
+        if key not in places:
+            return Conflict(key, ("Required place is unavailable for this day.",))
+        if key in day.excluded:
+            return Conflict(places[key].name, ("Required place is also excluded.",))
+
+    plans = []
+    failures = []
+    # permutations([]) yields one empty order, so a day without commitments works too.
+    for order in permutations(required):
+        stops = [places[key] for key in order]
+        seed = evaluate_route(day, origin, stops, travel, penalty=scoring.penalty)
+        if isinstance(seed, Conflict):
+            failures.append(seed)
+        else:
+            plans.append(fill_gaps(seed, scoring, origin, optional, travel))
+
+    if not plans:
+        if len(failures) == 1:
+            return failures[0]
+        reasons = tuple(f"{c.place_name} — {reason}" for c in failures for reason in c.reasons)
+        return Conflict("Required stops", reasons)
+    return max(plans, key=lambda p: (p.score, -p.schedule.total_cents, -p.schedule.finish_minute(day)))

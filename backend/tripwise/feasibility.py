@@ -1,6 +1,6 @@
 """Check a fixed order of stops using time-independent, one-way travel estimates."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from tripwise.models import DayRequest, Place, TravelOption, Visit
@@ -24,6 +24,9 @@ class Schedule:
     legs: tuple[Leg, ...] = ()
     total_cents: int = 0
 
+    def finish_minute(self, day: DayRequest) -> int:
+        return self.legs[-1].visit.end_minute if self.legs else day.start_minute
+
     @property
     def travel_minutes(self) -> int:
         return sum(leg.travel.minutes for leg in self.legs)
@@ -31,6 +34,10 @@ class Schedule:
     @property
     def wait_minutes(self) -> int:
         return sum(leg.wait_minutes for leg in self.legs)
+
+    @property
+    def walking_minutes(self) -> int:
+        return sum(leg.travel.walking_minutes for leg in self.legs)
 
 
 @dataclass(frozen=True)
@@ -42,11 +49,11 @@ class Conflict:
 def _check_stops(day: DayRequest, stops: Sequence[Place]) -> Conflict | None:
     seen = set()
     for place in stops:
-        if place.name in seen:
+        if place.key in seen:
             return Conflict(place.name, ("Duplicate visit.",))
-        if place.name in day.excluded:
+        if place.key in day.excluded:
             return Conflict(place.name, ("This place is excluded.",))
-        seen.add(place.name)
+        seen.add(place.key)
 
     if day.must_visit is not None and day.must_visit not in seen:
         return Conflict(day.must_visit, ("Missing required visit.",))
@@ -87,35 +94,50 @@ def _add_stop(
     return Schedule(schedule.legs + (leg,), total)
 
 
+def _keep_tradeoffs(
+    candidates: list[Schedule], penalty: Callable[[Schedule], int]
+) -> list[Schedule]:
+    """Same location and finish time. Keep a pricier route only if its penalty falls."""
+    kept = []
+    best = None
+    for schedule in sorted(candidates, key=lambda s: (s.total_cents, penalty(s))):
+        value = penalty(schedule)
+        if best is None or value < best:
+            kept.append(schedule)
+            best = value
+    return kept
+
+
 def evaluate_route(
     day: DayRequest,
     origin: str,
     stops: Sequence[Place],
     travel: TravelTable,
+    *,
+    penalty: Callable[[Schedule], int] = lambda schedule: schedule.total_cents,
 ) -> Schedule | Conflict:
-    """Find the cheapest feasible schedule for this order, breaking ties by finish time.
+    """Minimize an additive penalty (default: cost) for a fixed order of stops.
 
-    Place names are unique keys in the example catalog. Each leg needs an
+    Use Place.key for travel, must-visit and exclusion keys. Each leg needs an
     explicit travel option, even for a zero-minute walk. Waiting is free.
     """
     conflict = _check_stops(day, stops)
     if conflict:
         return conflict
 
-    # At each possible departure minute, keep the cheapest way to get there.
-    # A later but cheaper departure may still be useful for the next stop.
-    schedules = {day.start_minute: Schedule()}
+    schedules = [Schedule()]
     for place in stops:
         options = [
-            option for option in travel.get((origin, place.name), ())
+            option for option in travel.get((origin, place.key), ())
             if option.mode in day.allowed_modes
         ]
         if not options:
             return Conflict(place.name, (f"No allowed travel option from {origin}.",))
 
-        next_schedules: dict[int, Schedule] = {}
+        by_finish: dict[int, list[Schedule]] = {}
         reasons = set()
-        for departure, schedule in schedules.items():
+        for schedule in schedules:
+            departure = schedule.finish_minute(day)
             for option in options:
                 result = _add_stop(day, schedule, departure, option, place)
                 if isinstance(result, str):
@@ -124,14 +146,13 @@ def evaluate_route(
                     continue
 
                 finish = result.legs[-1].visit.end_minute
-                existing = next_schedules.get(finish)
-                if existing is None or result.total_cents < existing.total_cents:
-                    next_schedules[finish] = result
+                by_finish.setdefault(finish, []).append(result)
 
-        if not next_schedules:
+        if not by_finish:
             return Conflict(place.name, tuple(sorted(reasons)))
-        schedules = next_schedules
-        origin = place.name
+        schedules = []
+        for candidates in by_finish.values():
+            schedules.extend(_keep_tradeoffs(candidates, penalty))
+        origin = place.key
 
-    best = min(schedules, key=lambda minute: (schedules[minute].total_cents, minute))
-    return schedules[best]
+    return min(schedules, key=lambda s: (penalty(s), s.total_cents, s.finish_minute(day)))

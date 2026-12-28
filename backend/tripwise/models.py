@@ -12,6 +12,13 @@ class Place:
     admission_cents: int
     opens_minute: int = 0
     closes_minute: int = 24 * 60
+    category: str = "other"
+    place_id: str = ""
+
+    @property
+    def key(self) -> str:
+        """The catalog uses stable IDs. Hand-written examples can still use names."""
+        return self.place_id or self.name
 
     def __post_init__(self):
         if self.duration_minutes <= 0 or self.admission_cents < 0:
@@ -25,10 +32,17 @@ class TravelOption:
     mode: str
     minutes: int
     fare_cents: int = 0
+    access_walk_minutes: int = 0
+
+    @property
+    def walking_minutes(self) -> int:
+        return self.minutes if self.mode == "walk" else self.access_walk_minutes
 
     def __post_init__(self):
         if self.mode not in MODES or self.minutes < 0 or self.fare_cents < 0:
             raise ValueError("Check the travel mode, duration and fare.")
+        if not 0 <= self.access_walk_minutes <= self.minutes:
+            raise ValueError("Access walks are included in door-to-door travel time.")
 
 
 @dataclass(frozen=True)

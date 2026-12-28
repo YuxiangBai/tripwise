@@ -114,18 +114,93 @@ Use a light travel theme with warm neutrals, deep teal accents and NYC photograp
 
 ## Build sequence
 
-**Steps 1–2 complete.** The first example calculates arrival times by hand. The second uses the shared route evaluator. To reproduce both examples and the tests from the project root, run
+**Steps 1–5 complete.** [Run the interactive demo](#step-5-walkthrough) to try the one-day planner. Install the backend requirements below before running the full test suite.
+
+The first example calculates arrival times by hand. The second uses the shared route evaluator. The third chooses stops and transportation for a sample Thursday in Midtown. Add `--compare` to show what local search changes. The fourth previews changes after lunch. Run these commands from the project root.
 
 ```sh
 cd backend
 python3 -m examples.lunch_delay
 python3 -m examples.check_route
+python3 -m examples.plan_day --style baseline
+python3 -m examples.plan_day --style balanced
+python3 -m examples.plan_day --style all
+python3 -m examples.plan_day --style budget --compare
+python3 -m examples.plan_day --style all --compare
+python3 -m examples.replan --delay 40
+python3 -m examples.replan --delay 45
+python3 -m examples.replan --delay 45 --short-stop
+python3 -m examples.replan --delay 45 --mandatory
 python3 -m unittest -v
 ```
 
 **How Step 2 works.** For a fixed order of places, the checker keeps a table of possible departure times after each stop. When two schedules reach the same stop and finish at the same time, the cheaper one can afford every remaining option that the other can. This works with fixed travel times, independent fares and free waiting. Different finish times stay in the table because an earlier arrival can protect a later reservation.
 
-The checker currently returns the cheapest feasible schedule, breaking ties by earliest finish. It uses unique place names as keys and a single opening interval per place. Step 3 will choose the stops and order. When introducing style scores, revisit the table so it preserves alternatives that save walking or travel time even if they cost more.
+**How Step 3 changes the checker.** Without a style the checker still minimizes spending and then finish time. With a style, two schedules finishing the same stop at the same minute can differ in cost and comfort. Sort them by cost. Keep a more expensive schedule only when its accumulated penalty is lower than every cheaper alternative. A later admission fee may make the cheaper route the only one the traveler can afford. This rule relies on additive penalties and the same future options for both routes.
+
+### Step 3 walkthrough
+
+1. [Load the catalog](backend/tripwise/catalog.py) for the chosen weekday and precompute travel options. The [nine Midtown places](backend/tripwise/midtown.json) have stable IDs. Regular hours run Monday through Sunday. A null entry means closed. The dataset records source links and the check date. Approximate coordinates, visit durations, suggested sightseeing windows and transportation estimates are demo inputs. Ticket prices use standard adult admission without discounts or fees. Purchases, holidays and exceptional closures are outside this fixture.
+2. [Seed the route](backend/tripwise/greedy.py) with the must-see and the reservation, trying both orders. For each feasible seed, test every remaining rated attraction in every gap. Each trial runs the full checker. A booking stays fixed even when a new stop fills time before it.
+3. [Score the trial](backend/tripwise/scoring.py). One optional interest star is 10,000 integer units. Subtract penalties for spending, travel and waiting, walking effort and, for Relaxed, arriving fewer than 15 minutes before the booking. Weights are illustrative. Compare scores only within the same style. For the interest-only baseline use `style=None`.
+4. Compare score gain divided by the extra minutes until the final stop ends. Use one minute as the minimum denominator. For example, filling a 40-minute wait with a nearby 20-minute visit can add zero minutes to the day's finish time. The trace prints each insertion position at the time of the decision. Later insertions can shift that position.
+5. Keep the best insertion and repeat. If all gains are nonpositive, stop. For a completely empty day, offer the highest-gain feasible rated first stop even if its penalty exceeds its rating. Choose the better finished plan across seed orders. This is a heuristic. Our 60-minute test deliberately produces 5 points where two shorter visits would earn 8.
+
+Travel estimates use straight-line distance with a street detour allowance. Subway and taxi options use illustrative distance thresholds, fares and speeds. These estimates do not establish that a particular subway connection exists. The catalog is a local seed file for future SQLite import.
+
+### Step 3a walkthrough
+
+1. [Local search](backend/tripwise/local_search.py) starts with the greedy plan. Each pass tries swaps, relocations, segment reversals (2-opt), insertions and optional-stop replacements. Replacing one stop with two adjacent stops is a single edit. In the 60-minute example, either shorter visit alone scores 4, so the search needs to evaluate the pair together to improve from 5 to 8.
+2. Recompute travel choices, timing, waiting and cost for every distinct proposed order. A shortcut between two stops could cause an earlier arrival and a longer wait. A reversal might require different routes in the opposite direction. Checking the entire schedule catches both effects.
+3. Keep the best strict score improvement per pass. A previously tested order always gets the same score for the same request. Since the accepted score only increases, we can skip repeated orders. The result keeps the original greedy plan and a trace of accepted edits.
+4. Stop when no edit helps. An optional time limit in seconds stops the search between evaluations and returns the best complete result so far. The limit excludes greedy construction. Neither stopping condition guarantees a global optimum.
+
+For the Budget demo, swapping Bryant Park and St. Patrick’s Cathedral cuts estimated walking from 94 to 75 minutes and preserves all eight stops, the $75 total and the 3 PM MoMA booking. The Balanced demo finds no improvement. Compare scores within each style because each uses different weights.
+
+### Step 4 walkthrough
+
+[Replanning after a delay](backend/tripwise/replan.py) assumes a valid original schedule and a traveler still at the last completed stop. The delay is measured from that stop’s scheduled finish. The original schedule stays available for comparison. The preview records the actual departure minute separately from the completed visits.
+
+1. Keep the completed visits and exclude their IDs from future plans. Subtract actual spending to date, or use the prior trip total minus pending fares and admissions. This preserves earlier spending corrections and avoids charging for a completed ride twice.
+2. **Unchanged** means no time or spending changed. **Replay** means the old stop order still works after updating times and evaluating transportation again.
+3. When replay fails, **repair** tries dropping one optional stop at a time, keeping the order of surviving stops and filling gaps. If no single deletion works, it drops the lowest-rated optional stop and tries again. **Rebuild** runs greedy insertion and local search on the remaining day. Compare feasible candidates by score, then retained stops and fewer additions. Prefer repair on a full tie.
+4. A preview includes the old and proposed schedules, differences by place ID and the conflict that prevented replay. If the commitments cannot be scheduled, return a conflict and leave the original intact. The search is heuristic, so a failed search is not a general proof of impossibility.
+
+In the [lunch demo](backend/examples/replan.py), the gallery closes at 3 PM and the reserved tour runs from 3 to 4 PM. Leaving lunch 40 minutes late uses exactly the available slack. At 45 minutes late, keeping the gallery would miss the tour by five minutes. The preview drops the gallery or suggests a short garden visit if available. Requiring both the gallery and the booked tour produces a conflict.
+
+### Step 5 walkthrough
+
+Use two terminals from the project root. We tested with Python 3.12 and Node 24. In the first terminal, set up the Python environment and start FastAPI.
+
+```sh
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install -r requirements.txt
+python3 -m unittest -q
+python3 -m uvicorn tripwise.api:app --host 127.0.0.1 --port 8000
+```
+
+In the second terminal, install the frontend packages and start Vite. Use `npm run build` to check the production build separately.
+
+```sh
+cd frontend
+npm ci
+npm run dev
+```
+
+Open [TripWise](http://127.0.0.1:5173/) and select **Try sample trip**. The sample Thursday starts at Grand Central Terminal and includes Bryant Park and a 3 PM MoMA reservation. Use the clock beside Grand Central Market, the second stop. Preview 45 extra minutes. The estimate should change from $98 for eight stops to $78 for seven. The first two visits and MoMA booking stay fixed. **Keep original** discards the preview. **Apply changes** updates the timeline and map. **Reset day** restores the first plan and clears completed visits and spending updates.
+
+**How the pieces work together**
+
+1. [Trip setup](frontend/src/Planner.vue) collects the date, hours, daily budget, transportation, interests and required visits. [Pinia](frontend/src/trip.js) keeps the draft separate from the current itinerary. Vite forwards requests under `/api` to FastAPI.
+2. [FastAPI](backend/tripwise/api.py) serves the nine Midtown places and their weekly hours at `GET /api/places?on=2027-01-14`. It validates `POST /api/plans` and calls the same optimizer as the Python example. A 422 response signals invalid inputs. A 409 explains a planning conflict. Explore the request fields in the [interactive API docs](http://127.0.0.1:8000/docs).
+3. [The itinerary](frontend/src/Itinerary.vue) renders the stops, costs and travel times returned by Python. The [map](frontend/src/RouteMap.vue) connects stops in visit order. Its lines are schematic. Fares and travel times are estimates. The timeline works even if OpenStreetMap images fail to load.
+4. A delay sends the plan ID and progress to `POST /api/plans/{plan_id}/replan`. For the demo the body is `{"completed": 2, "delay_minutes": 45, "spent_cents": null}`. A null amount uses estimated spending or the last spending correction plus subsequent costs. The server returns a separate plan ID for the preview. Only applying the preview changes the plan the browser uses.
+
+This prototype uses one server process and keeps the last 128 plans and previews in memory. Refreshing the page clears the browser state. Restarting the backend clears the plan IDs. Step 8 adds persistent saved trips.
+
+### Milestones
 
 | Step | What we’ll implement and explain | How we’ll know it works |
 | --- | --- | --- |
