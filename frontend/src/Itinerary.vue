@@ -4,12 +4,18 @@ import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map, List, CircleCheck, RotateCcw } from 'lucide-vue-next'
 import { useTrip, request, prettyDate, money, clock, styles } from './trip'
+import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
 
 const trip = useTrip()
 const router = useRouter()
 const active = computed(() => trip.active)
-const plan = computed(() => active.value?.plan)
+const itinerary = computed(() => active.value?.plan)
+const index = computed(() => active.value.index)
+const plan = computed(() => itinerary.value.days[index.value])
+const choices = computed(() => active.value.settings.days[index.value])
+const multi = computed(() => itinerary.value.days.length > 1)
+const dates = computed(() => itinerary.value.days.map(d => d.on))
 const selected = ref('')
 const showMap = ref(false)
 const dialog = ref()
@@ -20,9 +26,15 @@ const reply = ref(null)
 const problem = ref('')
 const loading = ref(false)
 const icons = { walk: Footprints, subway: TrainFront, taxi: CarFront }
+const revised = computed(() => reply.value?.preview.days[index.value])
+function selectDay(i) {
+  trip.active.index = i
+  selected.value = ''
+  reply.value = null
+}
 const updates = computed(() => {
   if (!reply.value) return []
-  const future = reply.value.preview.stops
+  const future = revised.value.stops
   const changes = []
   for (const old of plan.value.stops.slice(completed.value)) {
     const now = future.find(s => s.place_id === old.place_id)
@@ -60,7 +72,7 @@ async function preview() {
   loading.value = true
   problem.value = ''
   try {
-    reply.value = await request('plans/' + plan.value.id + '/replan', {
+    reply.value = await request('trips/' + itinerary.value.id + '/days/' + (index.value + 1) + '/replan', {
       completed: completed.value, delay_minutes: delay.value,
       spent_cents: spending.value === '' ? null : Math.round(spending.value * 100)
     })
@@ -69,14 +81,12 @@ async function preview() {
 }
 function apply() {
   trip.active.plan = reply.value.preview
-  trip.active.resume = reply.value.resume_minute
   selected.value = ''
   dialog.value.close()
   window.scrollTo(0, 0)
 }
 function reset() {
   trip.active.plan = trip.active.original
-  trip.active.resume = null
   selected.value = ''
   showMap.value = false
 }
@@ -86,31 +96,42 @@ function reset() {
   <main class="shell itinerary" v-if="active">
     <div class="summary flex items-end justify-between flex-wrap gap-4">
       <div>
-        <div class="eyebrow">{{ prettyDate(active.settings.on) }} · {{ styles[active.settings.style][0] }}</div>
-        <h2>Your day in Midtown</h2>
+        <div class="eyebrow">{{ prettyDate(plan.on) }} · {{ styles[active.settings.style][0] }}</div>
+        <h2>{{ multi ? itinerary.days.length + ' days in Midtown' : 'Your day in Midtown' }}</h2>
       </div>
       <div class="flex flex-wrap gap-3">
-        <button v-if="active.resume != null" class="secondary" @click="reset" :disabled="loading"><RotateCcw/> Reset day</button>
-        <button class="primary" @click="openDelay()" :disabled="loading"><TimerReset/> Running late?</button>
+        <button v-if="itinerary.id !== active.original.id" class="secondary" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
+        <button v-if="plan.stops.length" class="primary" @click="openDelay()" :disabled="loading"><TimerReset/> Running late?</button>
       </div>
     </div>
+    <div v-if="multi" class="trip-totals flex flex-wrap" aria-label="Trip totals">
+      <div><small>Trip estimate</small><strong>{{ money(itinerary.total_cents) }} of {{ money(active.settings.budget_cents) }}</strong></div>
+      <div><small>Spent so far</small><strong>{{ money(itinerary.spent_cents) }}</strong></div>
+      <div><small>Upcoming costs</small><strong>{{ money(itinerary.pending_cents) }}</strong></div>
+      <div><small>Unallocated</small><strong>{{ money(itinerary.remaining_cents) }}</strong></div>
+    </div>
+    <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
     <div class="metrics flex flex-wrap">
-      <span><MapPin/>{{ plan.stops.length }} stops</span>
-      <span><Receipt/>{{ money(plan.total_cents) }} of {{ money(active.settings.budget_cents) }}</span>
+      <span><MapPin/>{{ plan.stops.length }} {{ plan.stops.length === 1 ? 'stop' : 'stops' }}</span>
+      <span><Receipt/>{{ money(plan.total_cents) }} {{ multi ? 'this day' : 'of ' + money(active.settings.budget_cents) }}</span>
       <span><Clock3/>{{ plan.travel_minutes }} min travel</span>
       <span><Footprints/>{{ plan.walking_minutes }} min walking</span>
     </div>
-    <button class="switch secondary" @click="showMap = !showMap">
+    <section v-if="!plan.stops.length" class="timeline">
+      <strong>Free time</strong>
+      <p class="note">No more visits fit this day’s hours, budget and preferences without repeating a stop.</p>
+    </section>
+    <button v-if="plan.stops.length" class="switch secondary" @click="showMap = !showMap">
       <List v-if="showMap"/><Map v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
     </button>
-    <div class="route-body" :class="{ mapping: showMap }">
+    <div v-if="plan.stops.length" class="route-body" :class="{ mapping: showMap }">
       <section class="timeline" aria-label="Itinerary timeline">
         <div class="start-row flex gap-3 items-center">
           <span class="num">S</span>
           <div><small>Start · {{ clock(active.settings.start_minute) }}</small><strong>Grand Central Terminal</strong></div>
         </div>
         <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id">
-          <p v-if="active.resume != null && i === plan.completed" class="note">Resume at {{ clock(active.resume) }}</p>
+          <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
           <div class="transfer flex items-center gap-2">
             <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }}
             <span v-if="s.fare_cents">· {{ money(s.fare_cents) }}</span>
@@ -122,8 +143,8 @@ function reset() {
               <div>
                 <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ s.admission_cents ? money(s.admission_cents) : 'Free' }}</small>
                 <strong>{{ s.name }}</strong>
-                <small v-if="s.place_id === active.settings.must_visit" class="tag"><Star/> Must-see</small>
-                <small v-if="s.place_id === active.settings.reservation?.place_id" class="tag"><LockKeyhole/> Reservation</small>
+                <small v-if="s.place_id === choices.must_visit" class="tag"><Star/> Must-see</small>
+                <small v-if="s.place_id === choices.reservation?.place_id" class="tag"><LockKeyhole/> Reservation</small>
               </div>
             </button>
             <CircleCheck v-if="i < plan.completed" class="done" aria-label="Completed"/>
@@ -133,12 +154,12 @@ function reset() {
         </article>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Food and shopping are extra.</p>
       </section>
-      <RouteMap :catalog="active.catalog" :stops="plan.stops" :selected="selected" @select="select"/>
+      <RouteMap :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
     </div>
     <dialog ref="dialog" aria-label="Adjust itinerary">
       <button class="icon close" aria-label="Close" @click="dialog.close()"><X/></button>
       <form v-if="!reply" @submit.prevent="preview">
-        <h2>Update your day</h2>
+        <h2>Update {{ multi ? 'Day ' + (index + 1) : 'your day' }}</h2>
         <p class="sub">We’ll keep completed visits and protect reservations.</p>
         <fieldset :disabled="loading">
           <label>Last completed stop
@@ -153,7 +174,7 @@ function reset() {
           </label>
           <div class="grid grid-cols-2 gap-3">
             <label>Extra minutes<div class="field"><input type="number" min="0" max="1440" required v-model.number="delay"></div></label>
-            <label>Spent so far ($)<div class="field"><input type="number" min="0" step="0.01" placeholder="Use estimate" v-model.number="spending"></div></label>
+            <label>Spent today ($)<div class="field"><input type="number" min="0" step="0.01" placeholder="Use estimate" v-model.number="spending"></div></label>
           </div>
           <p role="alert" v-if="problem">{{ problem }}</p>
           <button class="primary w-full mt-6" :disabled="loading">
@@ -168,7 +189,8 @@ function reset() {
         <div class="updates">
           <div v-for="u in updates" :key="u.name"><strong>{{ u.name }}</strong><span>{{ u.text }}</span></div>
           <p v-if="!updates.length">Your remaining visits still fit at their scheduled times.</p>
-          <div><strong>Estimated total</strong><span>{{ money(plan.total_cents) }} → {{ money(reply.preview.total_cents) }}</span></div>
+          <div><strong>Day estimate</strong><span>{{ money(plan.total_cents) }} → {{ money(revised.total_cents) }}</span></div>
+          <div v-if="multi"><strong>Trip estimate</strong><span>{{ money(itinerary.total_cents) }} → {{ money(reply.preview.total_cents) }}</span></div>
         </div>
         <div class="flex gap-3">
           <button class="secondary grow" @click="dialog.close()">Keep original</button>

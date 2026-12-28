@@ -73,3 +73,49 @@ class ApiTests(unittest.TestCase):
                                    json={"completed": 0, "delay_minutes": 45}).json()
         self.assertIn("by 5 min", preview["reasons"][0])
         self.assertEqual([p["place_id"] for p in preview["preview"]["stops"]], ["moma"])
+
+    def trip_request(self, count=3):
+        data = self.request.copy()
+        days = [{} for _ in range(count)]
+        days[-1]["reservation"] = data.pop("reservation")
+        days[0]["must_visit"] = data.pop("must_visit")
+        return data | {"days": days}
+
+    def test_create_trip(self):
+        for n in (1, 3, 5):
+            response = self.client.post("/api/trips", json=self.trip_request(n))
+            self.assertEqual(response.status_code, 201)
+            trip = response.json()
+            self.assertEqual(len(trip["days"]), n)
+            self.assertEqual(trip["days"][-1]["on"], f"2027-01-{13+n}")
+            ids = [s["place_id"] for d in trip["days"] for s in d["stops"]]
+            self.assertEqual(len(ids), len(set(ids)))
+            self.assertIn("moma", [s["place_id"] for s in trip["days"][-1]["stops"]])
+            self.assertEqual(trip["total_cents"], sum(d["total_cents"] for d in trip["days"]))
+            self.assertEqual(trip["total_cents"] + trip["remaining_cents"], 12000)
+            self.assertGreaterEqual(trip["remaining_cents"], 0)
+
+    def test_trip_progress_and_invalid_day(self):
+        trip = self.client.post("/api/trips", json=self.trip_request()).json()
+        path = f"/api/trips/{trip['id']}/days"
+        delay = dict(completed=1, delay_minutes=10, spent_cents=1000)
+        for day in (0, 4):
+            self.assertEqual(self.client.post(f"{path}/{day}/replan", json=delay).status_code, 422)
+        reply = self.client.post(f"{path}/1/replan", json=delay).json()
+        updated = reply["preview"]
+        self.assertEqual(updated["days"][1:], trip["days"][1:])
+        self.assertNotEqual(updated["id"], trip["id"])
+        self.assertEqual(updated["spent_cents"], 1000)
+        self.assertEqual(updated["pending_cents"] + 1000, updated["total_cents"])
+        self.assertEqual(updated["days"][0]["completed"], 1)
+        self.assertEqual(updated["days"][0]["stops"][0], trip["days"][0]["stops"][0])
+
+    def test_trip_validation_and_free_time(self):
+        request = self.trip_request()
+        for invalid in ({"days": []}, {"days": [{}] * 6}, {"on": "9999-12-31"},
+                        {"days": [{"must_visit": "unknown"}]}):
+            self.assertEqual(self.client.post("/api/trips", json=request | invalid).status_code, 422)
+        duplicate = [{"must_visit": "moma"}, {"reservation": self.request["reservation"]}]
+        self.assertEqual(self.client.post("/api/trips", json=request | {"days": duplicate}).status_code, 409)
+        free = self.client.post("/api/trips", json=request | {"days": [{}, {}], "ratings": {"food": 5}})
+        self.assertEqual(free.json()["days"][1]["stops"], [])

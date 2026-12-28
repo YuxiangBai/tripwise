@@ -64,8 +64,11 @@ class DayRequest:
     must_visit: str | None = None
     excluded: frozenset[str] = frozenset()
     reservation: Visit | None = None
+    stop_limit: int | None = None
 
     def __post_init__(self):
+        if self.stop_limit is not None and self.stop_limit < 0:
+            raise ValueError("Visit limit cannot be negative.")
         if not 0 <= self.start_minute <= self.end_minute <= 24 * 60:
             raise ValueError("The request must fit within one day.")
         if self.budget_cents < 0 or not self.allowed_modes <= MODES:

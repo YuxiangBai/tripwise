@@ -169,3 +169,28 @@ dialog .close { position: absolute; right: 16px; top: 15px; }
   .updates { font-size: 13px; }
   dialog .primary,dialog .secondary { font-size: 13px; padding: 0 10px; }
 }
+
+.day-tabs {
+  display: flex; gap: 6px; margin-top: 22px; max-width: 650px;
+}
+.day-tabs button {
+  flex: 1; border: 1px solid var(--faint); border-radius: 12px;
+  background: white; padding: 10px 0; font-weight: 650; font-size: 14px;
+}
+.day-tabs button[aria-pressed=true] { background: var(--teal); border-color: var(--teal); color: white; }
+.day-tabs button:hover:not([aria-pressed=true]) { background: var(--soft); }
+.day-tabs small { display: block; font-size: 12px; font-weight: 450; }
+.trip-totals {
+  margin: 24px 0; gap: 14px 48px; padding: 18px 24px;
+  background: var(--soft); border: 1px solid #cfe4dc; border-radius: 16px;
+}
+.trip-totals small { display: block; font-size: 13px; color: #455e56; margin-bottom: 3px; }
+.trip-totals strong { font-size: 19px; letter-spacing: -.025em; }
+@media(max-width:650px) {
+  .trip-totals { display: grid; grid-template-columns: 1.25fr 1fr; gap: 14px; padding: 14px; }
+  .trip-totals strong { font-size: 16px; }
+  .day-tabs { gap: 4px; }
+  .day-tabs button { font-size: 13px; }
+  .day-tabs small { font-size: 11px; }
+  .dates-row { grid-template-columns: 1.4fr 1fr; }
+}

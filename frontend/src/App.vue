@@ -36,11 +36,11 @@ async function demo() {
     <button class="icon close" aria-label="Close" @click="help.close()"><X/></button>
     <h2>How it works</h2>
     <ol class="help-list">
-      <li>Set a date, hours and budget for one day starting at Grand Central Terminal.</li>
-      <li>Rate your interests, choose a pace and mark any must-see places or reservations.</li>
-      <li>TripWise checks opening hours and costs, then tries small changes to improve your route.</li>
+      <li>Choose one to five days, daily hours and one trip budget. Start each day at Grand Central Terminal.</li>
+      <li>Rate your interests and choose a pace. Each day can have one must-see and one reservation.</li>
+      <li>TripWise reserves money for upcoming commitments, avoids repeat visits and carries unused funds forward.</li>
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>
     </ol>
-    <p class="note">This local demo uses nine Midtown places, regular weekly hours and estimated fares and travel times. Plans last for this session. Check venue hours before traveling.</p>
+    <p class="note">This local demo uses nine Midtown places, regular weekly hours and estimated fares and travel times. Some dates may have free time. Refreshing clears your plan. Check venue hours before traveling.</p>
   </dialog>
 </template>

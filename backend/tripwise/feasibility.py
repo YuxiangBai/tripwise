@@ -47,6 +47,8 @@ class Conflict:
 
 
 def _check_stops(day: DayRequest, stops: Sequence[Place]) -> Conflict | None:
+    if day.stop_limit is not None and len(stops) > day.stop_limit:
+        return Conflict("Day", ("Visit limit reached for this date.",))
     seen = set()
     for place in stops:
         if place.key in seen:

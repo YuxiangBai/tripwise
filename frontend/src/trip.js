@@ -24,9 +24,22 @@ function sample() {
     allowed_modes: ['walk', 'subway', 'taxi'], style: 'balanced',
     ratings: { museums: 5, nature: 4, history: 4, architecture: 3,
       landmarks: 3, food: 3, entertainment: 2, shopping: 1 },
-    must_visit: 'bryant', excluded: [], reservation: { place_id: 'moma', start_minute: 900 }
+    excluded: [], days: [{ must_visit: 'bryant', reservation: { place_id: 'moma', start_minute: 900 } }]
   }
 }
+
+export function tripDates({ on, days }) {
+  if (!on || on.length !== 10) return []
+  // Add calendar dates independently of the browser's timezone and daylight saving.
+  const date = new Date(on + 'T00:00:00Z')
+  return days.map(() => {
+    const value = date.toISOString().slice(0, 10)
+    date.setUTCDate(date.getUTCDate() + 1)
+    return value
+  })
+}
+
+export const loadPlaces = dates => Promise.all(dates.map(on => request('places?on=' + on)))
 
 export async function request(path, body) {
   const response = await fetch('/api/' + path, body === undefined ? {} : {
@@ -44,19 +57,19 @@ export async function request(path, body) {
 
 export const useTrip = defineStore('trip', {
   state: () => ({
-    step: 0, draft: { ...sample(), reservation: null, must_visit: null },
-    catalog: null, active: null, busy: false, error: ''
+    step: 0, draft: { ...sample(), days: [{ reservation: null, must_visit: null }] },
+    active: null, busy: false, error: ''
   }),
   actions: {
-    async generate(demo = false) {
+    async generate(demo = false, catalogs = null) {
       if (this.busy) return
       this.busy = true
       this.error = ''
       try {
         const settings = demo ? sample() : JSON.parse(JSON.stringify(this.draft))
-        const catalog = await request('places?on=' + settings.on)
-        const plan = await request('plans', settings)
-        this.active = { plan, original: plan, settings, catalog, resume: null }
+        const places = catalogs ?? await loadPlaces(tripDates(settings))
+        const plan = await request('trips', settings)
+        this.active = { plan, original: plan, settings, catalogs: places, index: 0 }
         this.draft = JSON.parse(JSON.stringify(settings))
         this.step = 0
         return true

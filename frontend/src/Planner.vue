@@ -5,14 +5,40 @@ import { storeToRefs } from 'pinia'
 import { ArrowLeft, ArrowRight, CalendarDays, CarFront, Check, Clock3, Footprints,
   LoaderCircle, LockKeyhole, MapPin, Minus, Plus, Sparkles, Star, TrainFront, X,
   Compass, Scale, Wallet, Leaf, Timer, LocateFixed } from 'lucide-vue-next'
-import { clock, minutes, money, request, styles, useTrip } from './trip'
+import { clock, minutes, money, loadPlaces, tripDates, styles, useTrip } from './trip'
+import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
 
 const trip = useTrip()
-const { draft, catalog, step, error, busy } = storeToRefs(trip)
+const { draft, step, error, busy } = storeToRefs(trip)
 const router = useRouter()
 const selected = ref('')
 const loading = ref(false)
+const index = ref(0)
+const dates = computed(() => tripDates(draft.value))
+const catalogs = ref([])
+const catalog = computed(() => catalogs.value[index.value])
+const choices = computed(() => draft.value.days[index.value])
+const taken = computed(() => {
+  const assigned = {}
+  draft.value.days.forEach((day, i) => {
+    if (i === index.value) return
+    if (day.must_visit) assigned[day.must_visit] = i + 1
+    if (day.reservation) assigned[day.reservation.place_id] = i + 1
+  })
+  return assigned
+})
+function resizeTrip(count) {
+  const days = draft.value.days
+  index.value = 0
+  if (count < days.length) days.splice(count)
+  while (days.length < count) days.push({ must_visit: null, reservation: null })
+}
+function selectDay(i) {
+  index.value = i
+  selected.value = ''
+  error.value = ''
+}
 const steps = ['Trip details', 'Preferences', 'Places']
 const modes = { walk: ['Walking', Footprints], subway: ['Subway', TrainFront], taxi: ['Taxi', CarFront] }
 const styleIcons = { balanced: Scale, explorer: Compass, budget: Wallet, relaxed: Leaf, efficient: Timer }
@@ -20,22 +46,27 @@ const available = computed(() => catalog.value?.places.filter(p => p.hours) || [
 const ratings = computed(() => Object.keys(draft.value.ratings))
 let sequence = 0
 onBeforeUnmount(() => { sequence++ })
-async function loadCatalog(on) {
+async function loadCatalog() {
   const current = ++sequence
   error.value = ''
-  catalog.value = null
-  loading.value = Boolean(on)
-  if (!on) return
+  catalogs.value = []
+  loading.value = false
+  if (!dates.value.length) return
+  if (dates.value.some(date => date.startsWith('+'))) {
+    error.value = 'Choose an earlier start date.'
+    return
+  }
+  loading.value = true
   try {
-    const data = await request('places?on=' + on)
-    if (current === sequence) catalog.value = data
+    const data = await loadPlaces(dates.value)
+    if (current === sequence) catalogs.value = data
   } catch (e) {
     if (current === sequence) error.value = e.message
   } finally {
     if (current === sequence) loading.value = false
   }
 }
-watch(() => draft.value.on, loadCatalog, { immediate: true })
+watch([() => draft.value.on, () => draft.value.days.length], loadCatalog, { immediate: true })
 function backTo(index) {
   error.value = ''
   step.value = index
@@ -47,17 +78,17 @@ function toggleMode(mode) {
 }
 function toggleMust(id) {
   const f = draft.value
-  f.must_visit = f.must_visit === id ? null : id
+  choices.value.must_visit = choices.value.must_visit === id ? null : id
   f.excluded = f.excluded.filter(key => key !== id)
 }
 function toggleExcluded(id) {
   const f = draft.value
-  if (f.must_visit === id) f.must_visit = null
+  if (choices.value.must_visit === id) choices.value.must_visit = null
   f.excluded = f.excluded.includes(id) ? f.excluded.filter(key => key !== id) : [...f.excluded, id]
 }
 function book(id) {
   const f = draft.value
-  f.reservation = id ? { place_id: id, start_minute: f.reservation?.start_minute ?? 900 } : null
+  choices.value.reservation = id ? { place_id: id, start_minute: choices.value.reservation?.start_minute ?? 900 } : null
   f.excluded = f.excluded.filter(key => key !== id)
 }
 function select(id) {
@@ -66,14 +97,21 @@ function select(id) {
 }
 async function next() {
   const f = draft.value
-  if (!catalog.value) return loadCatalog(f.on)
+  if (!catalog.value) return loadCatalog()
   if (f.start_minute >= f.end_minute) return error.value = 'Choose a finish time after the start time.'
   if (!f.allowed_modes.length) return error.value = 'Select at least one way to get around.'
   if (step.value < 2) return backTo(step.value + 1)
-  const closed = catalog.value.places.find(p => !p.hours &&
-    (p.id === f.must_visit || p.id === f.reservation?.place_id))
-  if (closed) return error.value = closed.name + ' is closed that day. Change the date or remove it from your required stops.'
-  if (await trip.generate()) router.push('/itinerary')
+  for (const [i, day] of f.days.entries()) {
+    const closed = catalogs.value[i].places.find(p => !p.hours &&
+      (p.id === day.must_visit || p.id === day.reservation?.place_id))
+    if (closed || (day.reservation && day.reservation.start_minute == null)) {
+      selectDay(i)
+      error.value = closed ? closed.name + ' is closed that day. Change the date or remove the commitment.'
+        : 'Choose a reservation time for this day.'
+      return
+    }
+  }
+  if (await trip.generate(false, catalogs.value)) router.push('/itinerary')
 }
 </script>
 
@@ -83,11 +121,11 @@ async function next() {
       <div class="cover-copy">
         <div class="eyebrow"><MapPin/> Midtown Manhattan</div>
         <h1>New York City</h1>
-        <p>One day, planned around you.</p>
+        <p>Up to five days, planned around you.</p>
       </div>
     </aside>
     <RouteMap v-else-if="catalog" :catalog="catalog" :selected="selected"
-              :must="draft.must_visit" :excluded="draft.excluded" @select="select" />
+              :must="choices.must_visit" :excluded="[...draft.excluded, ...Object.keys(taken)]" @select="select" />
     <form class="setup" @submit.prevent="next">
       <div class="stepper flex items-center">
         <template v-for="(name, i) in steps" :key="name">
@@ -99,11 +137,20 @@ async function next() {
         </template>
       </div>
       <fieldset :disabled="busy" v-if="step === 0">
-        <h2>Plan your day</h2>
-        <p class="sub">Set your schedule, budget and ways to get around.</p>
-        <label>Trip date
-          <div class="field"><CalendarDays/><input type="date" v-model="draft.on" required></div>
-        </label>
+        <h2>Plan your trip</h2>
+        <p class="sub">Set your daily hours, total budget and ways to get around.</p>
+        <div class="dates-row grid grid-cols-2 gap-4">
+          <label>Start date
+            <div class="field"><CalendarDays/><input type="date" v-model="draft.on" max="9999-12-31" required></div>
+          </label>
+          <label>Trip length
+            <div class="field">
+              <select :value="draft.days.length" @change="resizeTrip(Number($event.target.value))">
+                <option v-for="n in 5" :key="n" :value="n">{{ n }} {{ n === 1 ? 'day' : 'days' }}</option>
+              </select>
+            </div>
+          </label>
+        </div>
         <div class="grid grid-cols-2 gap-4">
           <label v-for="key in ['start_minute', 'end_minute']" :key="key">
             {{ key === 'start_minute' ? 'Start time' : 'End time' }}
@@ -111,13 +158,13 @@ async function next() {
               @change="draft[key] = minutes($event.target.value)"></div>
           </label>
         </div>
-        <label>Daily budget <span class="hint">USD</span>
+        <label>Trip budget <span class="hint">USD</span>
           <div class="budget flex items-center gap-5">
             <input type="range" min="0" max="500" step="5" :value="draft.budget_cents / 100"
               :style="{ '--progress': Math.min(100, draft.budget_cents / 500) + '%' }"
-              @input="draft.budget_cents = Number($event.target.value) * 100" aria-label="Daily budget slider">
-            <div class="field amount">$<input type="number" required min="0" max="500" step="1"
-              aria-label="Daily budget in dollars" :value="draft.budget_cents / 100"
+              @input="draft.budget_cents = Number($event.target.value) * 100" aria-label="Trip budget slider">
+            <div class="field amount">$<input type="number" required min="0" step="1"
+              aria-label="Trip budget in dollars" :value="draft.budget_cents / 100"
               @input="draft.budget_cents = Number($event.target.value) * 100"></div>
           </div>
         </label>
@@ -131,7 +178,7 @@ async function next() {
             </button>
           </div>
         </div>
-        <p class="note flex items-center gap-2"><LocateFixed/> Starting from Grand Central Terminal</p>
+        <p class="note flex items-center gap-2"><LocateFixed/> Each day starts at Grand Central Terminal</p>
       </fieldset>
       <fieldset :disabled="busy" v-else-if="step === 1">
         <h2>Make it yours</h2>
@@ -157,31 +204,32 @@ async function next() {
       </fieldset>
       <fieldset v-else-if="catalog" :disabled="busy">
         <h2>Choose your stops</h2>
-        <p class="sub">Star one must-see or exclude places with ×. We’ll fill the gaps.</p>
+        <p class="sub">Star one must-see per day. Use × to skip a place for the entire trip.</p>
+        <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
         <div class="flex items-end gap-3">
           <label class="flex-1 min-w-0">Fixed reservation
             <div class="field"><LockKeyhole/>
-              <select :value="draft.reservation?.place_id ?? ''" @change="book($event.target.value)">
+              <select :value="choices.reservation?.place_id ?? ''" @change="book($event.target.value)">
                 <option value="">None</option>
-                <option v-for="p in catalog.places" :key="p.id" :value="p.id" :disabled="!p.hours">{{ p.name }}</option>
+                <option v-for="p in catalog.places" :key="p.id" :value="p.id" :disabled="!p.hours || !!taken[p.id]">{{ p.name }}</option>
               </select>
             </div>
           </label>
-          <label v-if="draft.reservation">Start time
-            <div class="field"><input type="time" required :value="draft.reservation.start_minute == null ? '' : clock(draft.reservation.start_minute)"
-              @change="draft.reservation.start_minute = minutes($event.target.value)"></div>
+          <label v-if="choices.reservation">Start time
+            <div class="field"><input type="time" required :value="choices.reservation.start_minute == null ? '' : clock(choices.reservation.start_minute)"
+              @change="choices.reservation.start_minute = minutes($event.target.value)"></div>
           </label>
         </div>
         <div class="places">
           <div v-for="p in catalog.places" :key="p.id" :id="'place-' + p.id" class="place flex gap-2 items-center"
-               :class="{ highlighted: selected === p.id, dim: !p.hours || draft.excluded.includes(p.id) }">
+               :class="{ highlighted: selected === p.id, dim: !p.hours || taken[p.id] || draft.excluded.includes(p.id) }">
             <button type="button" class="grow text-left" @click="selected=p.id">
               <strong>{{ p.name }}</strong>
-              <small>{{ p.hours || 'Closed today' }} · {{ p.minutes }} min · {{ p.admission_cents ? money(p.admission_cents) : 'Free' }}</small>
+              <small>{{ taken[p.id] ? 'Assigned to Day ' + taken[p.id] : p.hours || 'Closed this day' }} · {{ p.minutes }} min · {{ p.admission_cents ? money(p.admission_cents) : 'Free' }}</small>
             </button>
-            <button type="button" class="icon" :disabled="!p.hours && draft.must_visit !== p.id"
-              :aria-label="'Must visit ' + p.name" :aria-pressed="draft.must_visit===p.id" @click="toggleMust(p.id)"><Star/></button>
-            <button type="button" class="icon" :disabled="p.id === draft.reservation?.place_id"
+            <button type="button" class="icon" :disabled="!!taken[p.id] || (!p.hours && choices.must_visit !== p.id)"
+              :aria-label="'Must visit ' + p.name" :aria-pressed="choices.must_visit===p.id" @click="toggleMust(p.id)"><Star/></button>
+            <button type="button" class="icon" :disabled="!!taken[p.id] || p.id === choices.reservation?.place_id"
               :aria-label="'Exclude ' + p.name" :aria-pressed="draft.excluded.includes(p.id)" @click="toggleExcluded(p.id)"><X/></button>
           </div>
         </div>
@@ -193,7 +241,7 @@ async function next() {
         <button type="submit" class="primary grow" :disabled="busy || loading">
           <LoaderCircle v-if="busy || loading" class="animate-spin"/>
           <Sparkles v-else-if="step === 2"/>
-          {{ busy ? 'Planning your day…' : loading ? 'Loading…' : !catalog ? 'Retry' : step === 2 ? 'Generate itinerary' : 'Continue' }}
+          {{ busy ? 'Planning your trip…' : loading ? 'Loading…' : !catalog ? 'Retry' : step === 2 ? 'Generate itinerary' : 'Continue' }}
           <ArrowRight v-if="step !== 2 && !busy"/>
         </button>
       </div>

@@ -114,7 +114,7 @@ Use a light travel theme with warm neutrals, deep teal accents and NYC photograp
 
 ## Build sequence
 
-**Steps 1–5 complete.** [Run the interactive demo](#step-5-walkthrough) to try the one-day planner. Install the backend requirements below before running the full test suite.
+**Steps 1–6 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough). Install the backend requirements below before running the full test suite.
 
 The first example calculates arrival times by hand. The second uses the shared route evaluator. The third chooses stops and transportation for a sample Thursday in Midtown. Add `--compare` to show what local search changes. The fourth previews changes after lunch. Run these commands from the project root.
 
@@ -194,11 +194,28 @@ Open [TripWise](http://127.0.0.1:5173/) and select **Try sample trip**. The samp
 **How the pieces work together**
 
 1. [Trip setup](frontend/src/Planner.vue) collects the date, hours, daily budget, transportation, interests and required visits. [Pinia](frontend/src/trip.js) keeps the draft separate from the current itinerary. Vite forwards requests under `/api` to FastAPI.
-2. [FastAPI](backend/tripwise/api.py) serves the nine Midtown places and their weekly hours at `GET /api/places?on=2027-01-14`. It validates `POST /api/plans` and calls the same optimizer as the Python example. A 422 response signals invalid inputs. A 409 explains a planning conflict. Explore the request fields in the [interactive API docs](http://127.0.0.1:8000/docs).
+2. [FastAPI](backend/tripwise/api.py) serves the nine Midtown places and their weekly hours at `GET /api/places?on=2027-01-14`. The original one-day endpoint validates `POST /api/plans` and calls the same optimizer as the Python example. A 422 response signals invalid inputs. A 409 explains a planning conflict. Explore the request fields in the [interactive API docs](http://127.0.0.1:8000/docs).
 3. [The itinerary](frontend/src/Itinerary.vue) renders the stops, costs and travel times returned by Python. The [map](frontend/src/RouteMap.vue) connects stops in visit order. Its lines are schematic. Fares and travel times are estimates. The timeline works even if OpenStreetMap images fail to load.
-4. A delay sends the plan ID and progress to `POST /api/plans/{plan_id}/replan`. For the demo the body is `{"completed": 2, "delay_minutes": 45, "spent_cents": null}`. A null amount uses estimated spending or the last spending correction plus subsequent costs. The server returns a separate plan ID for the preview. Only applying the preview changes the plan the browser uses.
+4. In the original one-day API, a delay sends the plan ID and progress to `POST /api/plans/{plan_id}/replan`. For the demo the body is `{"completed": 2, "delay_minutes": 45, "spent_cents": null}`. A null amount uses estimated spending or the last spending correction plus subsequent costs. The server returns a separate plan ID for the preview. Only applying the preview changes the plan the browser uses.
 
 This prototype uses one server process and keeps the last 128 plans and previews in memory. Refreshing the page clears the browser state. Restarting the backend clears the plan IDs. Step 8 adds persistent saved trips.
+
+### Step 6 walkthrough
+
+In [TripWise](http://127.0.0.1:5173/), keep January 14, 2027, the default hours, $120 and all three transportation modes. Choose **3 days** and leave the interest ratings and Balanced style unchanged. Star Bryant Park on Day 1 and reserve the Museum of Modern Art at 3 PM on Day 3. Generate the itinerary.
+
+- The three dates should have nine distinct stops in total. The trip estimate is $98, leaving $22 unallocated.
+- On Day 1, click the clock beside Grand Central Market. Preview a 45-minute delay and $7.50 spent today. The estimated trip cost rises to $105.50. After applying the change, Day 3 still has the 3 PM reservation. **Reset trip** restores all three original days.
+- [The trip tests](backend/tests/test_trip.py) reproduce this demo. Run `python3 -m unittest tests.test_trip -v` from the backend directory with the virtual environment active.
+
+**How the planner works**
+
+1. [The trip planner](backend/tripwise/trip.py) loads the regular opening hours for each weekday. Before scheduling optional stops, it prices the cheapest feasible order and transportation for each date’s required visits. It protects those IDs and costs across the trip.
+2. For each date, subtract all remaining commitments from the remaining money, then divide the difference by the number of days left. Add today's required costs to today's share. After planning, deduct only the actual estimate for this date. Unused dollars and leftover cents carry forward.
+3. In the $450 test, Day 1 costs $140 and Day 3 needs $50 for admission plus $10 for transportation. That leaves $250 for optional visits. Day 2 has a $125 allowance but nothing available to visit. The full $310 remains available for Day 3.
+4. The planner calls the existing day optimizer in date order. Each day starts at Grand Central with the same daily hours. To spread the nine demo attractions out, it divides the number of distinct remaining eligible places by the dates left, rounds up and allows at least all of today's required visits. Exclusions apply to the entire trip. A day with no suitable stops shows free time. This approach is fast and can miss a better allocation across dates.
+5. [Vue](frontend/src/Itinerary.vue) requests one trip using `POST /api/trips`. The ordered `days` array contains one to five sets of commitments starting on `on`. Day tabs switch the displayed timeline and map locally. A progress update uses `POST /api/trips/{trip_id}/days/{day_number}/replan`, with day numbers starting at 1. It holds other dates fixed and returns a separate preview of the full trip.
+6. Enter cumulative spending for the selected day only. Trip cost equals recorded spending plus upcoming fares and admission estimates. A blank spending field uses the previous amount plus estimated costs for newly completed visits. The remaining amount is the trip budget minus the full trip estimate.
 
 ### Milestones
 

@@ -114,6 +114,7 @@ def replan_after_delay(
         day,
         start_minute=now,
         budget_cents=day.budget_cents - spent,
+        stop_limit=None if day.stop_limit is None else day.stop_limit - completed,
         excluded=day.excluded | visited,
         must_visit=None if day.must_visit in visited else day.must_visit,
         reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
