@@ -41,9 +41,10 @@ export function tripDates({ on, days }) {
 
 export const loadPlaces = dates => Promise.all(dates.map(on => request('places?on=' + on)))
 
-export async function request(path, body) {
-  const response = await fetch('/api/' + path, body === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+export async function request(path, body, method = body === undefined ? 'GET' : 'POST') {
+  const response = await fetch('/api/' + path, {
+    method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) {
@@ -60,7 +61,30 @@ export const useTrip = defineStore('trip', {
     step: 0, draft: { ...sample(), days: [{ reservation: null, must_visit: null }] },
     active: null, busy: false, error: ''
   }),
+  getters: {
+    itineraryPath: state => state.active?.saved ? '/itinerary/' + state.active.saved.id : '/itinerary',
+    unsaved: state => !!state.active && state.active.plan.id !== state.active.savedPlanId
+  },
   actions: {
+    async openSaved(id) {
+      const { saved, settings, catalogs, plan } = await request('saved-trips/' + encodeURIComponent(id))
+      this.active = { plan, original: plan, settings, catalogs, saved,
+        index: saved.selected_day - 1, savedPlanId: plan.id }
+      this.draft = JSON.parse(JSON.stringify(settings))
+      this.step = 0
+      this.error = ''
+    },
+    async save(name, copy) {
+      const active = this.active
+      const target = copy ? null : active.saved
+      const body = { name: name.trim(), plan_id: active.plan.id, selected_day: active.index + 1 }
+      const saved = target
+        ? await request('saved-trips/' + target.id, { ...body, revision: target.revision }, 'PUT')
+        : await request('saved-trips', body)
+      active.saved = saved
+      active.savedPlanId = body.plan_id
+      active.original = active.plan
+    },
     async generate(demo = false, catalogs = null) {
       if (this.busy) return
       this.busy = true
@@ -69,7 +93,8 @@ export const useTrip = defineStore('trip', {
         const settings = demo ? sample() : JSON.parse(JSON.stringify(this.draft))
         const places = catalogs ?? await loadPlaces(tripDates(settings))
         const plan = await request('trips', settings)
-        this.active = { plan, original: plan, settings, catalogs: places, index: 0 }
+        const saved = demo ? null : this.active?.saved
+        this.active = { plan, original: plan, settings, catalogs: places, index: 0, saved }
         this.draft = JSON.parse(JSON.stringify(settings))
         this.step = 0
         return true

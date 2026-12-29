@@ -2,8 +2,9 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Star, LockKeyhole, MapPin,
-  ArrowRight, LoaderCircle, TimerReset, Receipt, Map, List, CircleCheck, RotateCcw } from 'lucide-vue-next'
+  ArrowRight, LoaderCircle, TimerReset, Receipt, Map, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
 import { useTrip, request, prettyDate, money, clock, styles } from './trip'
+import SaveTrip from './SaveTrip.vue'
 import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
 
@@ -19,6 +20,18 @@ const dates = computed(() => itinerary.value.days.map(d => d.on))
 const selected = ref('')
 const showMap = ref(false)
 const dialog = ref()
+const regenerating = ref(false)
+const skip = ref([])
+const dayName = computed(() => multi.value ? 'Day ' + (index.value + 1) : 'day')
+const finished = computed(() => plan.value.completed > 0 && plan.value.completed === plan.value.stops.length)
+const optionalStops = computed(() => {
+  const day = plan.value
+  const upcoming = day.stops.slice(day.completed)
+    .filter(s => s.place_id !== choices.value.must_visit && s.place_id !== choices.value.reservation?.place_id)
+    .map(s => ({ id: s.place_id, name: s.name }))
+  const skipped = active.value.catalogs[index.value].places.filter(p => day.skipped.includes(p.id))
+  return [...upcoming, ...skipped]
+})
 const delay = ref(45)
 const completed = ref(0)
 const spending = ref('')
@@ -60,27 +73,37 @@ function select(id) {
   selected.value = id
   document.getElementById('stop-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
-function openDelay(count = plan.value.completed) {
+function openChange(regenerate, count = plan.value.completed) {
+  regenerating.value = regenerate
+  skip.value = [...plan.value.skipped]
   completed.value = count
   spending.value = ''
   delay.value = 45
   reply.value = null
   problem.value = ''
   dialog.value.showModal()
+  dialog.value.scrollTop = 0
 }
 async function preview() {
   loading.value = true
   problem.value = ''
   try {
-    reply.value = await request('trips/' + itinerary.value.id + '/days/' + (index.value + 1) + '/replan', {
-      completed: completed.value, delay_minutes: delay.value,
-      spent_cents: spending.value === '' ? null : Math.round(spending.value * 100)
-    })
+    const path = 'trips/' + itinerary.value.id + '/days/' + (index.value + 1)
+    const proposal = regenerating.value
+      ? await request(path + '/regenerate', { skip: skip.value })
+      : await request(path + '/replan', {
+          completed: completed.value, delay_minutes: delay.value,
+          spent_cents: spending.value === '' ? null : Math.round(spending.value * 100)
+        })
+    if (!dialog.value?.open) return
+    reply.value = proposal
+    dialog.value.scrollTop = 0
   } catch (e) { problem.value = e.message }
   finally { loading.value = false }
 }
 function apply() {
   trip.active.plan = reply.value.preview
+  reply.value = null
   selected.value = ''
   dialog.value.close()
   window.scrollTo(0, 0)
@@ -97,11 +120,13 @@ function reset() {
     <div class="summary flex items-end justify-between flex-wrap gap-4">
       <div>
         <div class="eyebrow">{{ prettyDate(plan.on) }} · {{ styles[active.settings.style][0] }}</div>
-        <h2>{{ multi ? itinerary.days.length + ' days in Midtown' : 'Your day in Midtown' }}</h2>
+        <h2 class="trip-title">{{ active.saved?.name || (multi ? itinerary.days.length + ' days in Midtown' : 'Your day in Midtown') }}</h2>
       </div>
-      <div class="flex flex-wrap gap-3">
-        <button v-if="itinerary.id !== active.original.id" class="secondary" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
-        <button v-if="plan.stops.length" class="primary" @click="openDelay()" :disabled="loading"><TimerReset/> Running late?</button>
+      <div class="day-actions flex flex-wrap items-center gap-3">
+        <SaveTrip/>
+        <button v-if="itinerary.id !== active.original.id" class="link" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
+        <button v-if="!finished || plan.skipped.length" class="secondary" @click="openChange(true)" :disabled="loading"><Shuffle/> Regenerate {{ dayName }}</button>
+        <button v-if="plan.stops.length" class="primary" @click="openChange(false)" :disabled="loading"><TimerReset/> Running late?</button>
       </div>
     </div>
     <div v-if="multi" class="trip-totals flex flex-wrap" aria-label="Trip totals">
@@ -119,7 +144,7 @@ function reset() {
     </div>
     <section v-if="!plan.stops.length" class="timeline">
       <strong>Free time</strong>
-      <p class="note">No more visits fit this day’s hours, budget and preferences without repeating a stop.</p>
+      <p class="note">{{ plan.skipped.length ? 'Regenerate this day to reconsider skipped stops.' : 'No visits fit this day’s hours, budget and preferences without repeating a stop.' }}</p>
     </section>
     <button v-if="plan.stops.length" class="switch secondary" @click="showMap = !showMap">
       <List v-if="showMap"/><Map v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
@@ -149,7 +174,7 @@ function reset() {
             </button>
             <CircleCheck v-if="i < plan.completed" class="done" aria-label="Completed"/>
             <button v-else class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
-              :disabled="loading" @click="openDelay(i+1)"><TimerReset/></button>
+              :disabled="loading" @click="openChange(false, i+1)"><TimerReset/></button>
           </div>
         </article>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Food and shopping are extra.</p>
@@ -159,23 +184,42 @@ function reset() {
     <dialog ref="dialog" aria-label="Adjust itinerary">
       <button class="icon close" aria-label="Close" @click="dialog.close()"><X/></button>
       <form v-if="!reply" @submit.prevent="preview">
-        <h2>Update {{ multi ? 'Day ' + (index + 1) : 'your day' }}</h2>
-        <p class="sub">We’ll keep completed visits and protect reservations.</p>
+        <template v-if="regenerating">
+          <h2>Regenerate {{ dayName }}</h2>
+          <p class="sub">Keep completed visits, must-sees and reservations. {{ multi ? 'Other days stay the same.' : '' }}</p>
+        </template>
+        <template v-else>
+          <h2>Update {{ multi ? dayName : 'your day' }}</h2>
+          <p class="sub">We’ll keep completed visits and protect reservations.</p>
+        </template>
         <fieldset :disabled="loading">
-          <label>Last completed stop
-            <div class="field">
-              <select v-model="completed">
-                <option v-if="plan.completed === 0" :value="0">Still at Grand Central</option>
-                <option v-for="(s,i) in plan.stops" :key="s.place_id" :value="i+1" :disabled="i+1 < plan.completed">
-                  {{ clock(s.end_minute) }} · {{ s.name }}
-                </option>
-              </select>
+          <template v-if="regenerating">
+            <div v-if="optionalStops.length" class="skip-options">
+              <p class="label">Skip on this day</p>
+              <p class="note">Check places to skip. Uncheck a skipped place to consider it again. Leave all unchecked to try another route.</p>
+              <label v-for="stop in optionalStops" :key="stop.id">
+                <input type="checkbox" v-model="skip" :value="stop.id" @change="problem = ''">
+                {{ stop.name }}
+              </label>
             </div>
-          </label>
-          <div class="grid grid-cols-2 gap-3">
-            <label>Extra minutes<div class="field"><input type="number" min="0" max="1440" required v-model.number="delay"></div></label>
-            <label>Spent today ($)<div class="field"><input type="number" min="0" step="0.01" placeholder="Use estimate" v-model.number="spending"></div></label>
-          </div>
+            <p v-else class="note">We’ll check if another route fits your remaining time and budget.</p>
+          </template>
+          <template v-else>
+            <label>Last completed stop
+              <div class="field">
+                <select v-model="completed">
+                  <option v-if="plan.completed === 0" :value="0">Still at Grand Central</option>
+                  <option v-for="(s,i) in plan.stops" :key="s.place_id" :value="i+1" :disabled="i+1 < plan.completed">
+                    {{ clock(s.end_minute) }} · {{ s.name }}
+                  </option>
+                </select>
+              </div>
+            </label>
+            <div class="grid grid-cols-2 gap-3">
+              <label>Extra minutes<div class="field"><input type="number" min="0" max="1440" required v-model.number="delay"></div></label>
+              <label>Spent today ($)<div class="field"><input type="number" min="0" step="0.01" placeholder="Use estimate" v-model.number="spending"></div></label>
+            </div>
+          </template>
           <p role="alert" v-if="problem">{{ problem }}</p>
           <button class="primary w-full mt-6" :disabled="loading">
             <LoaderCircle v-if="loading" class="animate-spin"/> Preview changes <ArrowRight/>
@@ -183,12 +227,20 @@ function reset() {
         </fieldset>
       </form>
       <template v-else>
-        <h2>Proposed changes</h2>
-        <p class="sub">Resume at {{ clock(reply.resume_minute) }} · {{ completed }} completed</p>
+        <h2>{{ regenerating ? 'Proposed ' + dayName : 'Proposed changes' }}</h2>
+        <p v-if="regenerating" class="sub">{{ prettyDate(plan.on) }} · {{ completed }} completed</p>
+        <p v-else class="sub">Resume at {{ clock(reply.resume_minute) }} · {{ completed }} completed</p>
+        <div v-if="regenerating" class="new-route">
+          <strong>Upcoming visits</strong>
+          <p v-for="s in revised.stops.slice(completed)" :key="s.place_id">
+            <time>{{ clock(s.start_minute) }}</time> {{ s.name }}
+          </p>
+          <p v-if="revised.stops.length === completed">Free time for the rest of the day</p>
+        </div>
         <p v-if="reply.reasons.length" class="note">Original route · {{ reply.reasons[0] }}</p>
         <div class="updates">
           <div v-for="u in updates" :key="u.name"><strong>{{ u.name }}</strong><span>{{ u.text }}</span></div>
-          <p v-if="!updates.length">Your remaining visits still fit at their scheduled times.</p>
+          <p v-if="!updates.length">{{ regenerating ? 'Your skip list changed. The schedule stays the same.' : 'Your remaining visits still fit at their scheduled times.' }}</p>
           <div><strong>Day estimate</strong><span>{{ money(plan.total_cents) }} → {{ money(revised.total_cents) }}</span></div>
           <div v-if="multi"><strong>Trip estimate</strong><span>{{ money(itinerary.total_cents) }} → {{ money(reply.preview.total_cents) }}</span></div>
         </div>

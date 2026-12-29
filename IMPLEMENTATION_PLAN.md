@@ -114,7 +114,7 @@ Use a light travel theme with warm neutrals, deep teal accents and NYC photograp
 
 ## Build sequence
 
-**Steps 1–6 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough). Install the backend requirements below before running the full test suite.
+**Steps 1–8 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough). Install the backend requirements below before running the full test suite.
 
 The first example calculates arrival times by hand. The second uses the shared route evaluator. The third chooses stops and transportation for a sample Thursday in Midtown. Add `--compare` to show what local search changes. The fourth previews changes after lunch. Run these commands from the project root.
 
@@ -146,7 +146,7 @@ python3 -m unittest -v
 4. Compare score gain divided by the extra minutes until the final stop ends. Use one minute as the minimum denominator. For example, filling a 40-minute wait with a nearby 20-minute visit can add zero minutes to the day's finish time. The trace prints each insertion position at the time of the decision. Later insertions can shift that position.
 5. Keep the best insertion and repeat. If all gains are nonpositive, stop. For a completely empty day, offer the highest-gain feasible rated first stop even if its penalty exceeds its rating. Choose the better finished plan across seed orders. This is a heuristic. Our 60-minute test deliberately produces 5 points where two shorter visits would earn 8.
 
-Travel estimates use straight-line distance with a street detour allowance. Subway and taxi options use illustrative distance thresholds, fares and speeds. These estimates do not establish that a particular subway connection exists. The catalog is a local seed file for future SQLite import.
+Travel estimates use straight-line distance with a street detour allowance. Subway and taxi options use illustrative distance thresholds, fares and speeds. These estimates do not establish that a particular subway connection exists. The local JSON file seeds a versioned catalog in SQLite.
 
 ### Step 3a walkthrough
 
@@ -198,7 +198,7 @@ Open [TripWise](http://127.0.0.1:5173/) and select **Try sample trip**. The samp
 3. [The itinerary](frontend/src/Itinerary.vue) renders the stops, costs and travel times returned by Python. The [map](frontend/src/RouteMap.vue) connects stops in visit order. Its lines are schematic. Fares and travel times are estimates. The timeline works even if OpenStreetMap images fail to load.
 4. In the original one-day API, a delay sends the plan ID and progress to `POST /api/plans/{plan_id}/replan`. For the demo the body is `{"completed": 2, "delay_minutes": 45, "spent_cents": null}`. A null amount uses estimated spending or the last spending correction plus subsequent costs. The server returns a separate plan ID for the preview. Only applying the preview changes the plan the browser uses.
 
-This prototype uses one server process and keeps the last 128 plans and previews in memory. Refreshing the page clears the browser state. Restarting the backend clears the plan IDs. Step 8 adds persistent saved trips.
+The API keeps the last 128 working plans and previews in one server process. Restarting clears these temporary IDs. [Saved trips](#step-8-walkthrough) survive a restart and receive fresh working IDs when opened.
 
 ### Step 6 walkthrough
 
@@ -216,6 +216,49 @@ In [TripWise](http://127.0.0.1:5173/), keep January 14, 2027, the default hours,
 4. The planner calls the existing day optimizer in date order. Each day starts at Grand Central with the same daily hours. To spread the nine demo attractions out, it divides the number of distinct remaining eligible places by the dates left, rounds up and allows at least all of today's required visits. Exclusions apply to the entire trip. A day with no suitable stops shows free time. This approach is fast and can miss a better allocation across dates.
 5. [Vue](frontend/src/Itinerary.vue) requests one trip using `POST /api/trips`. The ordered `days` array contains one to five sets of commitments starting on `on`. Day tabs switch the displayed timeline and map locally. A progress update uses `POST /api/trips/{trip_id}/days/{day_number}/replan`, with day numbers starting at 1. It holds other dates fixed and returns a separate preview of the full trip.
 6. Enter cumulative spending for the selected day only. Trip cost equals recorded spending plus upcoming fares and admission estimates. A blank spending field uses the previous amount plus estimated costs for newly completed visits. The remaining amount is the trip budget minus the full trip estimate.
+
+### Step 7 walkthrough
+
+Start with the [three-day example](#step-6-walkthrough). Apply the Day 1 delay and $7.50 spending update. Leave the resulting $105.50 plan active.
+
+1. Select **Day 2** and choose **Regenerate Day 2**. Leave the boxes unchecked and preview. Times Square should come before St. Patrick’s Cathedral, and the estimate should stay at $105.50. Choose **Keep original** to discard this option.
+2. Regenerate Day 2 again and check **Morgan Library & Museum** to skip it. The preview should show a $25 reduction. Apply it and verify that Day 1 still has the completed visit, $7.50 spent and a 10:12 AM resume time. Day 3 still includes MoMA at 3 PM.
+3. Regenerate Day 2 once more and uncheck the museum to let the optimizer consider it again. A skipped place stays excluded from that day during delay replanning. It can still be used on another day if that day is regenerated.
+
+**How regeneration works**
+
+- [The itinerary](frontend/src/Itinerary.vue) sends the trip ID, day number and optional skip list to `POST /api/trips/{trip_id}/days/{day_number}/regenerate`. Day numbers start at one. Omit the list to retain existing skips, or send `{"skip": []}` to clear them.
+- [The trip planner](backend/tripwise/trip.py) freezes other days and blocks their places. It deducts the full cost of those days and recorded spending on the selected day from the trip budget. That makes the old pending costs available for reuse exactly once.
+- The new search starts at the last completed stop and the recorded resume time. It protects pending must-sees and reservations. Completed visits stay unchanged. Each proposal gets a separate ID so discarding it leaves the original trip available.
+- If the optimizer returns the same visits in the same order with the same schedule, [local search](backend/tripwise/local_search.py) looks for a feasible alternative by changing the order or selection of stops. An alternative can score lower than the original. If the search finds none, the app explains this and keeps the current plan.
+- Run `python3 -m unittest tests.test_regeneration tests.test_api -v` from the backend directory to check the [regeneration scenarios](backend/tests/test_regeneration.py) and the API.
+
+### Step 8 walkthrough
+
+Open [TripWise](http://127.0.0.1:5173/) and choose **Try sample trip**. Select **Save trip**, name it “Midtown original” and save. The sample has eight stops and an estimated cost of $98.
+
+1. Click the clock beside Grand Central Market. Apply a 45-minute delay with $7.50 spent. Choose **Save changes**, enter “Midtown after lunch” and select **Save a copy**. The second trip has seven stops and costs $85.50.
+2. Open [My trips](http://127.0.0.1:5173/#/my-trips). Both trips appear with dates, costs and progress. Restart FastAPI using the Step 5 command and refresh the page. Open the copy and check for two completed stops, the 11:02 AM resume time and the 3 PM MoMA reservation.
+3. On the copy, regenerate the day and skip Morgan Library & Museum. Apply the proposal and click **Save changes** in the itinerary and again in the dialog. The copy now costs $77.50. The original still costs $98.
+4. Click **Saved** to rename a trip or make another copy. Use **Edit trip** to change setup preferences and generate a fresh schedule. This starts progress over. The stored version only changes on explicit update. **New trip** starts a separate draft. Deletion in My trips requires confirmation.
+
+**Storage and API**
+
+[SQLite storage](backend/tripwise/storage.py) creates `backend/tripwise.sqlite3` on first use. Python includes the SQLite driver. Set `TRIPWISE_DB` to an alternate file path before launching FastAPI for a separate database. Keep the database and its transaction files out of Git. This app is intended for one traveler on a local machine. It has no login or cloud sync.
+
+- The `catalogs` table holds versions of the Midtown catalog. A new version is added when the seed changes. Each saved record references the version used for that trip.
+- The `saved_trips` table has searchable summary columns and a JSON snapshot of the itinerary. This preserves visit order, fares, travel modes, time estimates, reservations, ratings, exclusions, skipped stops, recorded spending and resume times. The API saves from its own working plan. Opening a trip restores the snapshot without running the optimizer.
+- The UI keeps the current day, plan and settings in Pinia. Opening a saved itinerary URL after refresh reloads the last explicit save. Applied but unsaved changes remain temporary.
+
+| Operation | API | Behavior |
+| --- | --- | --- |
+| Create or copy | `POST /api/saved-trips` | Pass a name, working plan ID and selected day. Returns a durable saved ID and revision. |
+| List | `GET /api/saved-trips` | Returns summaries with the most recently updated first. |
+| Open | `GET /api/saved-trips/{id}` | Returns settings, day catalogs, the saved summary and a fresh working plan. |
+| Update | `PUT /api/saved-trips/{id}` | Uses the current revision to prevent overwriting a newer save from another tab. |
+| Delete | `DELETE /api/saved-trips/{id}?revision=1` | Supply the actual current revision. A stale update or deletion returns HTTP 409. |
+
+Run `python3 -m unittest tests.test_storage -v` from the backend directory. [Storage tests](backend/tests/test_storage.py) use temporary SQLite files and check for changes in the catalog, earlier progress, stale edits and independent copies.
 
 ### Milestones
 

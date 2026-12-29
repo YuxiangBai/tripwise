@@ -70,6 +70,27 @@ def _neighbors(order: Order, unused: Order, required: Collection[str]) -> Iterat
             yield "one-for-two", order[:i] + pair + order[i + 1:]
 
 
+def alternative_route(
+    current: Schedule, day: DayRequest, origin: str, places: Mapping[str, Place],
+    travel: TravelTable, ratings: Mapping[str, int], style: str,
+) -> Schedule | None:
+    """Find the highest-scoring feasible neighbor even if the original scores better."""
+    scoring = Scoring(day, ratings, style)
+    required, optional = candidate_stops(day, places, ratings)
+    order = tuple(leg.visit.place for leg in current.legs)
+    unused = tuple(p for p in optional if p not in order)
+    best = None
+    best_rank = None
+    for _, trial in _neighbors(order, unused, required):
+        schedule = evaluate_route(day, origin, trial, travel, penalty=scoring.penalty)
+        if isinstance(schedule, Conflict):
+            continue
+        rank = (scoring.score(schedule), -schedule.total_cents, -schedule.finish_minute(day))
+        if best_rank is None or rank > best_rank:
+            best, best_rank = schedule, rank
+    return best
+
+
 def optimize_day(
     day: DayRequest,
     origin: str,

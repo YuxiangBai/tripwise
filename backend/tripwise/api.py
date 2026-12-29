@@ -2,17 +2,20 @@
 
 import json
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import date, timedelta
+from functools import partial
 from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tripwise.catalog import CATALOG, load_midtown
 from tripwise.feasibility import Conflict
-from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_trip_delay
+from tripwise.storage import SavedTrip, StaleRevision, get_store
+from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_regeneration, preview_trip_delay
 
 app = FastAPI(title="TripWise", description="One to five days in Midtown. Local minutes and US cents.")
 catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
@@ -99,6 +102,10 @@ class Delay(Input):
     spent_cents: Money | None = None
 
 
+class Regeneration(Input):
+    skip: frozenset[str] | None = None
+
+
 class Stop(BaseModel):
     place_id: str
     name: str
@@ -113,6 +120,7 @@ class Stop(BaseModel):
 
 class DayResponse(BaseModel):
     on: date
+    skipped: list[str]
     spent_cents: int
     reserved_cents: int
     resume_minute: int | None
@@ -137,6 +145,23 @@ class TripResponse(BaseModel):
     remaining_cents: int
 
 
+class SaveRequest(Input):
+    plan_id: str
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    selected_day: Annotated[int, Field(strict=True, ge=1, le=5)] = 1
+
+
+class UpdateRequest(SaveRequest):
+    revision: Annotated[int, Field(strict=True, ge=1)]
+
+
+class OpenTrip(BaseModel):
+    saved: SavedTrip
+    plan: TripResponse
+    settings: dict
+    catalogs: list[dict]
+
+
 class Progress(BaseModel):
     method: str
     reasons: list[str]
@@ -153,7 +178,7 @@ class TripPreview(Progress):
 
 
 # Each ID identifies a complete trip so previews cannot mix incompatible days.
-_snapshots: OrderedDict[str, Trip] = OrderedDict()
+_snapshots: OrderedDict[str, tuple[Trip, int]] = OrderedDict()
 _lock = Lock()
 
 
@@ -169,17 +194,17 @@ def describe(day: PlannedDay) -> DayResponse:
             start_minute=visit.start_minute, end_minute=visit.end_minute,
         ))
     return DayResponse(
-        on=day.on, stops=stops, completed=day.completed, spent_cents=day.spent_cents,
+        on=day.on, skipped=sorted(day.skipped), stops=stops, completed=day.completed, spent_cents=day.spent_cents,
         reserved_cents=day.reserved_cents, resume_minute=day.resume_minute,
         total_cents=schedule.total_cents, travel_minutes=schedule.travel_minutes,
         walking_minutes=schedule.walking_minutes, wait_minutes=schedule.wait_minutes,
     )
 
 
-def remember(trip: Trip) -> TripResponse:
+def remember(trip: Trip, catalog_id: int) -> TripResponse:
     key = uuid4().hex
     with _lock:
-        _snapshots[key] = trip
+        _snapshots[key] = (trip, catalog_id)
         if len(_snapshots) > 128:
             _snapshots.popitem(last=False)
     return TripResponse(
@@ -195,6 +220,11 @@ def conflict(error: Conflict):
 
 @app.get("/api/places")
 def places_for_day(on: date):
+    store = get_store()
+    return day_catalog(on, store.catalog(store.catalog_id))
+
+
+def day_catalog(on: date, catalog: dict):
     """Include closed locations so the traveler can see why a stop is unavailable."""
     return {
         "origin": catalog["origin"],
@@ -205,38 +235,44 @@ def places_for_day(on: date):
 
 @app.post("/api/trips", status_code=201)
 def create_trip(request: TripRequest) -> TripResponse:
+    store = get_store()
     result = plan_trip(
         request.on, [d.commitments() for d in request.days],
         start_minute=request.start_minute, end_minute=request.end_minute,
         budget_cents=request.budget_cents, ratings=request.ratings, style=request.style,
         allowed_modes=frozenset(request.allowed_modes), excluded=frozenset(request.excluded),
-        load=load_midtown,
+        load=partial(load_midtown, data=store.catalog(store.catalog_id)),
     )
     if isinstance(result, Conflict):
         conflict(result)
     if len(result.days) == 1 and not result.days[0].schedule.legs:
         conflict(Conflict("No visits fit", ("Try more time, a higher budget or different interests.",)))
-    return remember(result)
+    return remember(result, store.catalog_id)
 
 
-def lookup(trip_id: str) -> Trip:
+def lookup(trip_id: str) -> tuple[Trip, int]:
     with _lock:
         prior = _snapshots.get(trip_id)
     if prior is None:
-        raise HTTPException(404, "Plan expired. Generate a new itinerary.")
+        raise HTTPException(404, "Plan expired. Reopen it from My trips or generate a new itinerary.")
     return prior
 
 
-def preview(prior: Trip, day_number: int, delay: Delay) -> TripPreview:
+def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration) -> TripPreview:
+    prior, catalog_id = snapshot
+    load = partial(load_midtown, data=get_store().catalog(catalog_id))
     try:
-        result = preview_trip_delay(prior, day_number - 1, **delay.model_dump(), load=load_midtown)
+        if isinstance(change_request, Regeneration):
+            result = preview_regeneration(prior, day_number - 1, skip=change_request.skip, load=load)
+        else:
+            result = preview_trip_delay(prior, day_number - 1, **change_request.model_dump(), load=load)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     if isinstance(result, Conflict):
         conflict(result)
     updated, change = result
     return TripPreview(
-        preview=remember(updated), method=change.method, resume_minute=change.resume_minute,
+        preview=remember(updated, catalog_id), method=change.method, resume_minute=change.resume_minute,
         spent_cents=change.spent_cents,
         reasons=list(change.original_conflict.reasons) if change.original_conflict else [],
     )
@@ -248,6 +284,12 @@ def preview_day(trip_id: str, day_number: int, delay: Delay) -> TripPreview:
     return preview(lookup(trip_id), day_number, delay)
 
 
+@app.post("/api/trips/{trip_id}/days/{day_number}/regenerate")
+def regenerate_day(trip_id: str, day_number: int, changes: Regeneration = Regeneration()) -> TripPreview:
+    """Preview a different day. Omit skip to retain previous skips, or send the desired list."""
+    return preview(lookup(trip_id), day_number, changes)
+
+
 @app.post("/api/plans", status_code=201)
 def create_plan(request: PlanRequest) -> Itinerary:
     trip = create_trip(request.as_trip())
@@ -257,8 +299,75 @@ def create_plan(request: PlanRequest) -> Itinerary:
 @app.post("/api/plans/{plan_id}/replan")
 def preview_delay(plan_id: str, delay: Delay) -> ReplanResponse:
     prior = lookup(plan_id)
-    if len(prior.days) != 1:
+    if len(prior[0].days) != 1:
         raise HTTPException(422, "Choose a day using the trip endpoint.")
     reply = preview(prior, 1, delay)
     day = Itinerary(id=reply.preview.id, **reply.preview.days[0].model_dump())
     return ReplanResponse(preview=day, **reply.model_dump(exclude={"preview"}))
+
+
+@contextmanager
+def saved_errors():
+    try:
+        yield
+    except KeyError as exc:
+        raise HTTPException(404, "This saved trip no longer exists.") from exc
+    except StaleRevision as exc:
+        raise HTTPException(409, "This trip changed in another window. Reopen it or save a copy.") from exc
+
+
+def save_snapshot(request: SaveRequest, key: str | None = None) -> SavedTrip:
+    # Accept only the ID of an existing server plan, never browser-supplied costs or stops.
+    trip, catalog_id = lookup(request.plan_id)
+    revision = request.revision if isinstance(request, UpdateRequest) else None
+    with saved_errors():
+        try:
+            return get_store().save(trip, catalog_id, request.name, request.selected_day,
+                                    key=key, revision=revision)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+
+@app.post("/api/saved-trips", status_code=201)
+def save_trip(request: SaveRequest) -> SavedTrip:
+    return save_snapshot(request)
+
+
+@app.get("/api/saved-trips")
+def list_saved() -> list[SavedTrip]:
+    return get_store().list_trips()
+
+
+def restore_settings(trip: Trip) -> dict:
+    """Recover editable inputs, excluding temporary restrictions from other dates."""
+    first = trip.days[0]
+    days = []
+    for day in trip.days:
+        fixed = day.request.reservation
+        booking = {"place_id": fixed.place.key, "start_minute": fixed.start_minute} if fixed else None
+        days.append({"must_visit": day.request.must_visit, "reservation": booking})
+    return dict(on=first.on.isoformat(), start_minute=first.request.start_minute,
+                end_minute=first.request.end_minute, budget_cents=trip.budget_cents,
+                allowed_modes=sorted(first.request.allowed_modes), excluded=sorted(trip.excluded),
+                ratings=trip.ratings, style=trip.style, days=days)
+
+
+@app.get("/api/saved-trips/{key}")
+def open_saved(key: str) -> OpenTrip:
+    store = get_store()
+    with saved_errors():
+        saved, trip, catalog_id = store.open_trip(key)
+    source = store.catalog(catalog_id)
+    return OpenTrip(saved=saved, plan=remember(trip, catalog_id), settings=restore_settings(trip),
+                    catalogs=[day_catalog(day.on, source) for day in trip.days])
+
+
+@app.put("/api/saved-trips/{key}")
+def update_saved(key: str, request: UpdateRequest) -> SavedTrip:
+    return save_snapshot(request, key)
+
+
+@app.delete("/api/saved-trips/{key}", status_code=204)
+def delete_saved(key: str, revision: int):
+    with saved_errors():
+        get_store().delete(key, revision)

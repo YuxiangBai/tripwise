@@ -111,7 +111,7 @@ async function next() {
       return
     }
   }
-  if (await trip.generate(false, catalogs.value)) router.push('/itinerary')
+  if (await trip.generate(false, catalogs.value)) router.push(trip.itineraryPath)
 }
 </script>
 
@@ -127,6 +127,10 @@ async function next() {
     <RouteMap v-else-if="catalog" :catalog="catalog" :selected="selected"
               :must="choices.must_visit" :excluded="[...draft.excluded, ...Object.keys(taken)]" @select="select" />
     <form class="setup" @submit.prevent="next">
+      <p v-if="trip.active?.saved" class="edit-notice">
+        Editing <strong>{{ trip.active.saved.name }}</strong>. Generating a new route starts progress over.
+        Your saved trip stays unchanged until you save again.
+      </p>
       <div class="stepper flex items-center">
         <template v-for="(name, i) in steps" :key="name">
           <div v-if="i" class="step-line"></div>

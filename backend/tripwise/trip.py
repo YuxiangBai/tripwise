@@ -8,9 +8,9 @@ from math import ceil
 
 from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
-from tripwise.local_search import optimize_day
+from tripwise.local_search import alternative_route, optimize_day
 from tripwise.models import MODES, DayRequest, Place, Visit
-from tripwise.replan import Preview, replan_after_delay
+from tripwise.replan import Preview, remaining_request, replan_after_delay
 
 Loader = Callable[[date], tuple[str, dict[str, Place], TravelTable]]
 
@@ -47,6 +47,7 @@ class PlannedDay:
     completed: int = 0
     spent_cents: int = 0
     resume_minute: int | None = None
+    skipped: frozenset[str] = frozenset()
 
     @property
     def scheduled(self) -> set[str]:
@@ -148,22 +149,70 @@ def plan_trip(
     return Trip(tuple(planned), budget_cents, ratings, style, excluded)
 
 
+def _isolate_day(trip: Trip, index: int) -> tuple[PlannedDay, DayRequest]:
+    """Only the selected date's visits and money are available for rescheduling."""
+    if not 0 <= index < len(trip.days):
+        raise ValueError("Choose a day in this trip.")
+    current = trip.days[index]
+    others = trip.days[:index] + trip.days[index + 1:]
+    blocked = trip.excluded.union(*(d.scheduled for d in others))
+    allowance = trip.budget_cents - sum(d.schedule.total_cents for d in others)
+    return current, replace(current.request, excluded=blocked, budget_cents=allowance)
+
+
+def preview_regeneration(
+    trip: Trip, index: int, *, skip: frozenset[str] | None = None, load: Loader = load_midtown,
+) -> tuple[Trip, Preview] | Conflict:
+    """Rebuild a day's pending visits from the traveler's last confirmed position."""
+    current, day = _isolate_day(trip, index)
+    history = current.schedule.legs[:current.completed]
+    pending = current.schedule.legs[current.completed:]
+    if skip is None:
+        skip = current.skipped
+    flexible = {leg.visit.place.key for leg in pending
+                if leg.visit.place.key != day.must_visit and leg.visit != day.reservation}
+    if skip - (flexible | current.skipped):
+        raise ValueError("Only upcoming optional stops on this day can be skipped.")
+    if history and not pending and skip == current.skipped:
+        return Conflict("Day complete", ("All scheduled visits on this date have been completed.",))
+
+    origin, places, travel = load(current.on)
+    location = history[-1].visit.place.key if history else origin
+    now = current.resume_minute if current.resume_minute is not None else day.start_minute
+    remaining = remaining_request(day, history, now, current.spent_cents)
+    remaining = replace(remaining, excluded=remaining.excluded | skip)
+    result = optimize_day(remaining, location, places, travel, trip.ratings, style=trip.style)
+    if isinstance(result, Conflict):
+        return result
+
+    future = result.schedule
+    if future.legs == pending and skip == current.skipped:
+        # A deterministic optimizer can pick the same route again. Offer a real
+        # alternative rather than treating a duplicate as a new suggestion.
+        future = alternative_route(future, remaining, location, places, travel, trip.ratings, trip.style)
+        if future is None:
+            suggestion = ("Try skipping an optional stop or editing your trip." if flexible
+                          else "Try editing the trip to allow more places, time or travel options.")
+            return Conflict("No alternative found", (suggestion,))
+
+    schedule = Schedule(history + future.legs, current.spent_cents + future.total_cents)
+    changed = replace(current, schedule=schedule, skipped=frozenset(skip))
+    updated = replace(trip, days=trip.days[:index] + (changed,) + trip.days[index + 1:])
+    return updated, Preview(current.schedule, schedule, current.completed, now, current.spent_cents,
+                            "regenerate")
+
+
 def preview_trip_delay(
     trip: Trip, index: int, *, completed: int, delay_minutes: int,
     spent_cents: int | None = None, load: Loader = load_midtown,
 ) -> tuple[Trip, Preview] | Conflict:
     """Freeze the other dates, including any earlier spending corrections."""
-    if not 0 <= index < len(trip.days):
-        raise ValueError("Choose a day in this trip.")
-    current = trip.days[index]
+    current, day = _isolate_day(trip, index)
+    day = replace(day, excluded=day.excluded | current.skipped)
     if not current.completed <= completed <= len(current.schedule.legs):
         raise ValueError("Completed visits must be in order and within the itinerary.")
     if delay_minutes < 0:
         raise ValueError("Delay cannot be negative.")
-    others = trip.days[:index] + trip.days[index + 1:]
-    blocked = trip.excluded.union(*(d.scheduled for d in others))
-    allowance = trip.budget_cents - sum(d.schedule.total_cents for d in others)
-    day = replace(current.request, excluded=blocked, budget_cents=allowance)
     if current.resume_minute is not None and completed == current.completed:
         finish = current.schedule.legs[completed - 1].visit.end_minute if completed else day.start_minute
         delay_minutes += current.resume_minute - finish

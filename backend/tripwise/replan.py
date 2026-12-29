@@ -71,6 +71,20 @@ def _repair(
         stops.pop(drop)
 
 
+def remaining_request(day: DayRequest, history: tuple[Leg, ...], now: int, spent: int) -> DayRequest:
+    """Remove completed commitments and deduct actual spending exactly once."""
+    visited = {leg.visit.place.key for leg in history}
+    return replace(
+        day,
+        start_minute=now,
+        budget_cents=day.budget_cents - spent,
+        stop_limit=None if day.stop_limit is None else day.stop_limit - len(history),
+        excluded=day.excluded | visited,
+        must_visit=None if day.must_visit in visited else day.must_visit,
+        reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
+    )
+
+
 def replan_after_delay(
     day: DayRequest,
     origin: str,
@@ -93,7 +107,6 @@ def replan_after_delay(
         raise ValueError("Check the completed visit count and delay.")
     history = original.legs[:completed]
     pending = original.legs[completed:]
-    visited = {leg.visit.place.key for leg in history}
     location = history[-1].visit.place.key if history else origin
     now = (history[-1].visit.end_minute if history else day.start_minute) + delay_minutes
     # Subtract only pending costs so an earlier spending correction survives another replan.
@@ -110,15 +123,7 @@ def replan_after_delay(
     if delay_minutes == 0 and spent == planned_spent:
         return Preview(original, original, completed, now, spent, "unchanged")
 
-    remaining = replace(
-        day,
-        start_minute=now,
-        budget_cents=day.budget_cents - spent,
-        stop_limit=None if day.stop_limit is None else day.stop_limit - completed,
-        excluded=day.excluded | visited,
-        must_visit=None if day.must_visit in visited else day.must_visit,
-        reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
-    )
+    remaining = remaining_request(day, history, now, spent)
     scoring = Scoring(remaining, ratings, style)
     order = [leg.visit.place for leg in pending]
     replay = evaluate_route(remaining, location, order, travel, penalty=scoring.penalty)

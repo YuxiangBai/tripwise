@@ -38,12 +38,13 @@ def _options(km: float) -> list[TravelOption]:
     return options
 
 
-def load_midtown(on: date) -> tuple[str, dict[str, Place], TravelTable]:
+def load_midtown(on: date, *, data: dict | None = None) -> tuple[str, dict[str, Place], TravelTable]:
     """Return the origin ID, open places by ID and the day's directed travel table.
 
     Hours are regular Monday–Sunday intervals. No holidays or real-time closures.
     """
-    data = json.loads(CATALOG.read_text(encoding="utf-8"))
+    if data is None:
+        data = json.loads(CATALOG.read_text(encoding="utf-8"))
     start = data["origin"]
     coordinates = {start["id"]: (start["lat"], start["lon"])}
     places = {}

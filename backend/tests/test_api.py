@@ -1,14 +1,20 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
 from tripwise.api import app
+from tripwise.storage import TripStore
 from tripwise.models import Place, TravelOption
 
 
 class ApiTests(unittest.TestCase):
     def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.enterContext(patch("tripwise.api.get_store", return_value=TripStore(Path(temp.name) / "test.sqlite3")))
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.request = dict(on="2027-01-14", start_minute=540, end_minute=1080,
@@ -119,3 +125,36 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/trips", json=request | {"days": duplicate}).status_code, 409)
         free = self.client.post("/api/trips", json=request | {"days": [{}, {}], "ratings": {"food": 5}})
         self.assertEqual(free.json()["days"][1]["stops"], [])
+
+    def test_regenerate_preview_is_independent_and_protects_other_dates(self):
+        request = self.trip_request() | {"ratings": {"food": 5, "history": 4, "museums": 5, "nature": 4,
+                                                     "architecture": 3, "landmarks": 3, "entertainment": 2,
+                                                     "shopping": 1}}
+        trip = self.client.post("/api/trips", json=request).json()
+        path = f"/api/trips/{trip['id']}/days/2/regenerate"
+        response = self.client.post(path, json={"skip": ["morgan"]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["method"], "regenerate")
+        updated = response.json()["preview"]
+        self.assertNotEqual(trip["id"], updated["id"])
+        self.assertEqual(updated["days"][0], trip["days"][0])
+        self.assertEqual(updated["days"][2], trip["days"][2])
+        self.assertEqual(updated["days"][1]["skipped"], ["morgan"])
+        self.assertEqual(updated["total_cents"], trip["total_cents"] - 2500)
+        # Discarding a preview leaves the original ID usable.
+        again = self.client.post(path).json()["preview"]
+        self.assertIn("morgan", [stop["place_id"] for stop in again["days"][1]["stops"]])
+        self.assertEqual(again["days"][1]["skipped"], [])
+
+    def test_regenerate_validation_and_no_alternative(self):
+        trip = self.client.post("/api/trips", json=self.trip_request()).json()
+        path = f"/api/trips/{trip['id']}/days"
+        for day, body in [(0, {}), (4, {}), (1, {"skip": ["bryant"]}), (3, {"skip": ["moma"]}),
+                          (2, {"budget_cents": 100000}), (2, {"skip": ["invalid"]})]:
+            self.assertEqual(self.client.post(f"{path}/{day}/regenerate", json=body).status_code, 422)
+        self.assertEqual(self.client.post("/api/trips/expired/days/1/regenerate").status_code, 404)
+        single = self.trip_request(1) | {"ratings": {"nature": 5}, "days": [{"must_visit": "bryant"}]}
+        only = self.client.post("/api/trips", json=single).json()
+        response = self.client.post(f"/api/trips/{only['id']}/days/1/regenerate")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("No alternative", response.json()["detail"]["place"])
