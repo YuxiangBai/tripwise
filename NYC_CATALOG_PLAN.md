@@ -1,6 +1,6 @@
 # TripWise citywide catalog
 
-**Steps 10A–10E implemented.** The local catalog includes the original nine Midtown records and 91 additions. This is a curated selection of major sights, museums, parks, neighborhoods and visitor experiences. A neighborhood walk counts as one choice. Grand Central Terminal stays the starting point and does not count toward the 100. Group visits that require one shared ferry ticket.
+**Steps 10A–10E implemented.** The local catalog includes the original nine Midtown records and 91 additions. This is a curated selection of major sights, museums, parks, neighborhoods and visitor experiences. A neighborhood walk counts as one choice. Starting hubs are separate from the 100 visits. Group visits that require one shared ferry ticket.
 
 ## Inventory
 
@@ -46,7 +46,7 @@ The borough links are NYC Tourism + Conventions guides for choosing sights. Each
 
 ## How to use the citywide catalog
 
-1. Start the app using [the local setup instructions](IMPLEMENTATION_PLAN.md#step-5-walkthrough). Start a new trip on Thursday, January 14, 2027. The sample button deliberately uses the nine-place Midtown fixture.
+1. Start the app using [the local setup instructions](IMPLEMENTATION_PLAN.md#step-5-walkthrough). Start a new trip on Thursday, January 14, 2027 and choose Grand Central Terminal to reproduce this walkthrough. The sample button deliberately uses the nine-place Midtown fixture.
 2. Go to **Places**. Expect 100 records and 84 available that Thursday. Search for “Metropolitan Museum” and star The Met Fifth Avenue. Search for “Queens” to change the visible list and map. Generate the itinerary. The Met stays required even when the search hides it.
 3. Select a name to see its visitor notes and source. Searching “Liberty Island” shows the excursion’s departure point at The Battery and how to enable Ferry in Trip details. A browse-only entry cannot be starred, booked or silently included by the planner.
 4. Save and reopen the itinerary. Saved trips retain their original catalog, even after a seed update. Editing the inputs and generating a new trip uses the current citywide catalog.

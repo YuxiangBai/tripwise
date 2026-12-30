@@ -86,7 +86,7 @@ class ApiTests(unittest.TestCase):
         days = [{} for _ in range(count)]
         days[-1]["reservation"] = data.pop("reservation")
         days[0]["must_visit"] = data.pop("must_visit")
-        return data | {"days": days}
+        return data | {"origin_id": "grand-central", "days": days}
 
     def test_create_trip(self):
         for n in (1, 3, 5):

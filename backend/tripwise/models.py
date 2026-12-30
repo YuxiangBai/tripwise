@@ -5,6 +5,16 @@ from dataclasses import dataclass
 MODES = frozenset({"walk", "subway", "taxi"})
 
 
+MustVisits = str | tuple[str, ...] | None
+
+
+def must_ids(value: MustVisits) -> tuple[str, ...]:
+    """Older saved trips have one string or null in this field."""
+    if isinstance(value, str):
+        return (value,)
+    return tuple(dict.fromkeys(value or ()))
+
+
 @dataclass(frozen=True)
 class Place:
     name: str
@@ -62,7 +72,7 @@ class DayRequest:
     end_minute: int
     budget_cents: int
     allowed_modes: frozenset[str] = MODES
-    must_visit: str | None = None
+    must_visit: MustVisits = None
     excluded: frozenset[str] = frozenset()
     reservation: Visit | None = None
     stop_limit: int | None = None

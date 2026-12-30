@@ -40,8 +40,8 @@ async function demo() {
     <button class="icon close" aria-label="Close" @click="help.close()"><X/></button>
     <h2>How it works</h2>
     <ol class="help-list">
-      <li>Choose one to five days, daily hours and one trip budget. Start each day at Grand Central Terminal.</li>
-      <li>Rate your interests and choose a pace. Each day can have one must-see and one reservation.</li>
+      <li>Choose one to five days, daily hours and one trip budget. Choose where each day starts.</li>
+      <li>Rate your interests and choose a pace. Choose multiple must-sees and one fixed reservation per day.</li>
       <li>TripWise reserves money for upcoming commitments, avoids repeat visits and carries unused funds forward.</li>
       <li>Choose Regenerate to try a different route or skip optional stops on one day. Preview the changes before applying them.</li>
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>

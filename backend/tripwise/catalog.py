@@ -27,9 +27,13 @@ class LocalProvider:
     """Resolve a stored weekly schedule into the same daily data for UI and planner."""
 
     def __init__(self, data: dict, ferry: bool = False):
+        self.booked_places = {}
+        self.booked_durations = {}
         self.ferry = ferry
         self.data = data
-        seen = {data["origin"]["id"]}
+        self.origin = data["origin"]
+        self.starting_points = [self.origin, *data.get("starting_points", [])]
+        seen = {p["id"] for p in self.starting_points}
         for row in data["places"]:
             if row["id"] in seen:
                 raise ValueError(f"Duplicate location ID {row['id']}")
@@ -42,16 +46,20 @@ class LocalProvider:
     def for_day(self, on: date) -> dict:
         weekday = on.weekday()
         rows = []
+        starts_on_island = self.origin.get("borough") == "Staten Island"
         for row in self.data["places"]:
             if self.data.get("routing_version") == 2 and row.get("browse_only") == "ferry":
                 row = dict(row)
-                if self.ferry:
+                local_visit = row["borough"] == "Staten Island" and row["id"] != "staten-island-ferry"
+                if self.ferry or (starts_on_island and local_visit):
                     row.pop("browse_only")
                 if row["id"] == "liberty-ellis":
                     row.update(hours=["09:00-16:30"]*7, hours_kind="window",
                                note="Five hours from The Battery including security, both islands and return. Confirm sailing times and tickets.")
                     if on.month == 12 and on.day == 25:
                         row["hours"] = [None]*7
+            if starts_on_island and not self.ferry and row["borough"] != "Staten Island" and not row.get("browse_only"):
+                row = row | {"browse_only": "ferry"}
             price = row.get("weekday_cents", {}).get(str(weekday), row["admission_cents"])
             hours = row["hours"][weekday]
             rows.append({
@@ -59,7 +67,15 @@ class LocalProvider:
                 "price_kind": "free" if price == 0 else row.get("price_kind", "standard"),
                 "available": bool(hours) and not row.get("browse_only"),
             })
-        return {"origin": self.data["origin"], "places": rows, "checked_on": self.data["checked_on"]}
+        if on in self.booked_places:
+            rows.append(self.booked_places[on])
+        if on in self.booked_durations:
+            key, duration = self.booked_durations[on]
+            for row in rows:
+                if row["id"] == key:
+                    row["minutes"] = duration
+                    break
+        return {"origin": self.origin, "starting_points": self.starting_points, "places": rows, "checked_on": self.data["checked_on"]}
 
     def load(self, on: date) -> DayData:
         return _planning_data(self.for_day(on), self.data.get("routing_version") == 2)
@@ -99,7 +115,7 @@ def load_midtown(on: date) -> DayData:
 def _planning_data(data: dict, citywide: bool = False) -> DayData:
     start = data["origin"]
     coordinates = {start["id"]: (start["lat"], start["lon"])}
-    zones = {start["id"]: "Manhattan"}
+    zones = {start["id"]: start.get("borough", "Manhattan")}
     places = {}
     for row in data["places"]:
         if not row["available"]:

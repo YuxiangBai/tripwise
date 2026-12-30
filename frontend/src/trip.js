@@ -1,5 +1,7 @@
 import { defineStore } from 'pinia'
 
+export const mustSees = day => Array.isArray(day?.must_visit) ? day.must_visit : day?.must_visit ? [day.must_visit] : []
+
 export const money = cents => '$' + (cents / 100).toFixed(cents % 100 ? 2 : 0)
 export function admission(place) {
   if (place.admission_cents == null) return 'Check price'
@@ -27,11 +29,11 @@ export const prettyDate = date => new Date(date + 'T12:00:00').toLocaleDateStrin
 
 function sample() {
   return {
-    on: '2027-01-14', start_minute: 540, end_minute: 1080, budget_cents: 12000,
+    origin_id: 'grand-central', on: '2027-01-14', start_minute: 540, end_minute: 1080, budget_cents: 12000,
     allowed_modes: ['walk', 'subway', 'taxi'], style: 'balanced',
     ratings: { museums: 5, nature: 4, history: 4, architecture: 3,
       landmarks: 3, food: 3, entertainment: 2, shopping: 1 },
-    excluded: [], days: [{ must_visit: 'bryant', reservation: { place_id: 'moma', start_minute: 900 } }]
+    excluded: [], days: [{ must_visit: ['bryant'], reservation: { place_id: 'moma', start_minute: 900 } }]
   }
 }
 
@@ -46,8 +48,9 @@ export function tripDates({ on, days }) {
   })
 }
 
-export const loadPlaces = (dates, catalog = 'nyc', ferry = false) =>
-  Promise.all(dates.map(on => request('places?on=' + on + '&catalog=' + catalog + '&ferry=' + ferry)))
+export const loadPlaces = (dates, catalog = 'nyc', ferry = false, originId = '') =>
+  Promise.all(dates.map(on => request('places?on=' + on + '&catalog=' + catalog + '&ferry=' + ferry +
+    (originId ? '&origin_id=' + encodeURIComponent(originId) : ''))))
 
 export async function request(path, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch('/api/' + path, {
@@ -66,7 +69,7 @@ export async function request(path, body, method = body === undefined ? 'GET' : 
 
 export const useTrip = defineStore('trip', {
   state: () => ({
-    step: 0, draft: { ...sample(), days: [{ reservation: null, must_visit: null }] },
+    step: 0, draft: { ...sample(), origin_id: '', days: [{ reservation: null, must_visit: [] }] },
     active: null, busy: false, error: ''
   }),
   getters: {
@@ -76,6 +79,7 @@ export const useTrip = defineStore('trip', {
   actions: {
     async openSaved(id) {
       const { saved, settings, catalogs, plan } = await request('saved-trips/' + encodeURIComponent(id))
+      settings.origin_id ??= catalogs[0].origin.id
       this.active = { plan, original: plan, settings, catalogs, saved,
         index: saved.selected_day - 1, savedPlanId: plan.id }
       this.draft = JSON.parse(JSON.stringify(settings))
@@ -100,7 +104,7 @@ export const useTrip = defineStore('trip', {
       try {
         const settings = demo ? sample() : JSON.parse(JSON.stringify(this.draft))
         const catalog = demo ? 'midtown' : 'nyc'
-        const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"))
+        const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"), settings.origin_id)
         const plan = await request('trips', { ...settings, catalog })
         const saved = demo ? null : this.active?.saved
         this.active = { plan, original: plan, settings, catalogs: places, index: 0, saved }

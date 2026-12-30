@@ -26,12 +26,13 @@ class SavedTripTests(unittest.TestCase):
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.settings = dict(
+            origin_id="grand-central",
             on="2027-01-14", start_minute=540, end_minute=1080, budget_cents=12000,
             ratings=dict(museums=5, nature=4, history=4, architecture=3, landmarks=3,
                          food=3, entertainment=2, shopping=1),
             allowed_modes=["subway", "taxi", "walk"], excluded=[], style="balanced",
             days=[dict(must_visit="bryant", reservation=None), dict(must_visit=None, reservation=None),
-                  dict(must_visit=None, reservation=dict(place_id="moma", start_minute=900))],
+                  dict(must_visit=None, reservation=dict(place_id="moma", start_minute=900, end_minute=1005))],
         )
         self.plan = self.client.post("/api/trips", json=self.settings).json()
 

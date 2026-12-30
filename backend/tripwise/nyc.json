@@ -7,6 +7,13 @@
     "lat": 40.7527,
     "lon": -73.9772
   },
+  "starting_points": [
+    {"id": "penn-station", "name": "Penn Station", "borough": "Manhattan", "lat": 40.7506, "lon": -73.9935},
+    {"id": "atlantic-terminal", "name": "Atlantic Terminal", "borough": "Brooklyn", "lat": 40.6845, "lon": -73.9774},
+    {"id": "queensboro-plaza", "name": "Queensboro Plaza", "borough": "Queens", "lat": 40.7506, "lon": -73.9402},
+    {"id": "fordham-station", "name": "Fordham Station", "borough": "Bronx", "lat": 40.8615, "lon": -73.8906},
+    {"id": "st-george-terminal", "name": "St. George Ferry Terminal", "borough": "Staten Island", "lat": 40.6437, "lon": -74.0737}
+  ],
   "places": [
     {
       "id": "market",

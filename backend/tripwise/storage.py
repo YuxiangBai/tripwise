@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, TypeAdapter
 
-from tripwise.catalog import CATALOG, MIDTOWN, AttractionProvider, LocalProvider
+from tripwise.catalog import CATALOG, MIDTOWN, LocalProvider
 from tripwise.trip import Trip
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[1] / "tripwise.sqlite3"
@@ -81,7 +81,7 @@ class TripStore:
         finally:
             db.close()
 
-    def provider(self, catalog_id: int, ferry: bool = False) -> AttractionProvider:
+    def provider(self, catalog_id: int, ferry: bool = False) -> LocalProvider:
         with self.connection() as db:
             row = db.execute("SELECT payload FROM catalogs WHERE id = ?", (catalog_id,)).fetchone()
         return LocalProvider(json.loads(row["payload"]), ferry)

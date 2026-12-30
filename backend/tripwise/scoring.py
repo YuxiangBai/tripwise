@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from tripwise.feasibility import Schedule
-from tripwise.models import DayRequest
+from tripwise.models import must_ids, DayRequest
 
 # Integer units keep comparisons exact. These are starting weights for the demo.
 UNITS_PER_STAR = 10_000
@@ -59,6 +59,6 @@ class Scoring:
     def score(self, schedule: Schedule) -> int:
         stars = sum(
             self.ratings.get(leg.visit.place.category, 0) for leg in schedule.legs
-            if leg.visit.place.key != self.day.must_visit and leg.visit != self.day.reservation
+            if leg.visit.place.key not in must_ids(self.day.must_visit) and leg.visit != self.day.reservation
         )
         return stars * UNITS_PER_STAR - self.penalty(schedule)

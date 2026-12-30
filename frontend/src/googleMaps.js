@@ -1,0 +1,26 @@
+export const mapsKey = import.meta.env.VITE_GOOGLE_MAPS_KEY
+let pending
+
+export function loadGoogleMaps() {
+  if (!mapsKey) return Promise.reject(new Error('Configure a Google Maps demo key to load the map.'))
+  if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps)
+  if (!pending) {
+    pending = new Promise((resolve, reject) => {
+      const script = document.createElement('script')
+      window.tripwiseMapsReady = () => {
+        delete window.tripwiseMapsReady
+        resolve(window.google.maps)
+      }
+      const params = new URLSearchParams({ key: mapsKey, loading: 'async', callback: 'tripwiseMapsReady', v: 'weekly' })
+      script.src = 'https://maps.googleapis.com/maps/api/js?' + params
+      script.onerror = () => {
+        script.remove()
+        delete window.tripwiseMapsReady
+        pending = null
+        reject(new Error('Google Maps could not load. Check the connection and retry.'))
+      }
+      document.head.append(script)
+    })
+  }
+  return pending
+}

@@ -3,7 +3,7 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
-from tripwise.models import DayRequest, Place, TravelOption, Visit
+from tripwise.models import must_ids, DayRequest, Place, TravelOption, Visit
 
 TravelTable = Mapping[tuple[str, str], Sequence[TravelOption]]
 
@@ -57,8 +57,9 @@ def _check_stops(day: DayRequest, stops: Sequence[Place]) -> Conflict | None:
             return Conflict(place.name, ("This place is excluded.",))
         seen.add(place.key)
 
-    if day.must_visit is not None and day.must_visit not in seen:
-        return Conflict(day.must_visit, ("Missing required visit.",))
+    for key in must_ids(day.must_visit):
+        if key not in seen:
+            return Conflict(key, ("Missing required visit.",))
     if day.reservation and day.reservation.place not in stops:
         return Conflict(day.reservation.place.name, ("Missing reservation.",))
     return None

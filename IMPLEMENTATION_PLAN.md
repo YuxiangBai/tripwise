@@ -298,3 +298,13 @@ Run `python3 -m unittest tests.test_exact tests.test_lab -v` from the backend di
 **First working milestone** — the single-day demo in steps 1–5. Steps 6–8 add the multi-day experience and saved trips. Step 9 gives us evidence for deciding whether to improve the algorithm.
 
 **Later candidates** — moving visits across dates after a delay, unexpected closures, budget changes and a walking limit. Choose additions based on what the first demo and benchmarks reveal.
+
+## Proposed Google Maps integration
+
+1. Replace the hub picker for new trips with a blank Google Places Autocomplete field for an NYC address, hotel or landmark. Validate the selected location against the five boroughs, including addresses near city limits. Display the selected origin on a Google map. Save its place ID and resolve display data as needed under Google's storage rules. Support older trips with hub IDs. If lookup fails, keep the traveler on the selection step with a retry.
+2. Pass the chosen origin into the optimizer on every day. Compare estimated walking, transit and driving times for shortlisted candidates through Google Routes. Treat taxi fares as separate estimates. Test two hotel origins against the same fixed reservation, then save, reopen and replan from each.
+3. Match local attraction IDs to Google place IDs. Before finalizing the itinerary, check the selected venues' operating status and opening intervals for the visit date. Check that the full visit fits. If a venue closes early, try another time or stop and explain the change. For dates beyond current opening hours coverage, label the source and recheck closer to departure.
+4. Store venue-verified admission, reservation policy, last-entry times, official booking link and review date in the local catalog. Display ticket costs and booking reminders when choosing a stop and in the itinerary. Treat a timed slot as confirmed only when the traveler records it. Keep missing prices unknown.
+5. For crowd information, offer a Google Maps link where available. The public Places API does not expose the consumer Popular Times chart or live busyness. Any future crowd-aware ranking needs a source with permitted access, coverage and timestamps. Historical estimates and live observations should have distinct labels.
+
+References: [Places Autocomplete](https://developers.google.com/maps/documentation/places/web-service/place-autocomplete), [Place fields](https://developers.google.com/maps/documentation/places/web-service/reference/rest/v1/places), [Places policies](https://developers.google.com/maps/documentation/places/web-service/policies), [Routes](https://developers.google.com/maps/documentation/routes/quick-reference).

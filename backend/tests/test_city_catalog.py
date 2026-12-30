@@ -86,7 +86,7 @@ class CityApiTests(unittest.TestCase):
         self.store = TripStore(self.path)
         self.enterContext(patch("tripwise.api.get_store", side_effect=lambda: self.store))
         self.client = self.enterContext(TestClient(app))
-        self.settings = dict(on=THURSDAY.isoformat(), start_minute=540, end_minute=1080,
+        self.settings = dict(origin_id="grand-central", on=THURSDAY.isoformat(), start_minute=540, end_minute=1080,
                              budget_cents=12000, ratings={"nature": 4, "museums": 5, "landmarks": 3},
                              days=[{"must_visit": "met"}])
 
@@ -103,6 +103,116 @@ class CityApiTests(unittest.TestCase):
         trip = self.client.post("/api/trips", json=request).json()
         self.assertEqual(len(trip["days"][0]["stops"]), 8)
         self.assertEqual(trip["total_cents"], 9800)
+
+    def test_staten_island_start_can_walk_to_local_visits_without_ferry(self):
+        response = self.client.get("/api/places", params={"on": THURSDAY.isoformat(), "origin_id": "st-george-terminal"})
+        places = {p["id"]: p for p in response.json()["places"]}
+        self.assertTrue(places["lighthouse-museum"]["available"])
+        self.assertFalse(places["staten-island-ferry"]["available"])
+        self.assertFalse(places["bryant"]["available"])
+        reply = self.client.post("/api/trips", json=self.settings | {"origin_id": "st-george-terminal",
+                                 "allowed_modes": ["walk"], "days": [{"must_visit": "lighthouse-museum"}]})
+        self.assertEqual(reply.status_code, 201, reply.text)
+
+    def test_google_place_id_survives_save_and_regeneration(self):
+        origin = {"id": "google:example", "borough": "Brooklyn", "lat": 40.6845,
+                  "lon": -73.9774, "name": "Brooklyn hotel"}
+        with patch("tripwise.api.resolve_origin", return_value=origin):
+            trip = self.client.post("/api/trips", json=self.settings | {"origin_id": origin["id"]})
+            self.assertEqual(trip.status_code, 201, trip.text)
+            saved = self.client.post("/api/saved-trips", json={"name": "Hotel", "plan_id": trip.json()["id"]}).json()
+            restored = self.client.get("/api/saved-trips/" + saved["id"]).json()
+            self.assertEqual(restored["settings"]["origin_id"], origin["id"])
+            self.assertEqual(restored["catalogs"][0]["origin"], origin)
+            path = f"/api/trips/{restored['plan']['id']}/days/1/regenerate"
+            self.assertEqual(self.client.post(path, json={}).status_code, 200)
+
+    def test_outside_reservation_preserves_its_window_cost_and_location(self):
+        venue = {"id": "google:example", "name": "Private event", "borough": "Manhattan",
+                 "lat": 40.752, "lon": -73.978}
+        booking = {"place_id": "booking:google:example", "start_minute": 720, "end_minute": 810, "cost_cents": 3200}
+        settings = self.settings | {"days": [{}, {"reservation": booking}]}
+        with patch("tripwise.api.resolve_origin", return_value=venue):
+            result = self.client.post("/api/trips", json=settings)
+            self.assertEqual(result.status_code, 201, result.text)
+            plan = result.json()
+            def check(day):
+                stops = day["stops"]
+                index = next(i for i, s in enumerate(stops) if s["place_id"] == booking["place_id"])
+                event = stops[index]
+                self.assertEqual((event["start_minute"], event["end_minute"], event["admission_cents"]),
+                                 (720, 810, 3200))
+                if index + 1 < len(stops):
+                    after = stops[index + 1]
+                    self.assertGreaterEqual(after["arrival_minute"], 810 + after["travel_minutes"])
+            check(plan["days"][1])
+            saved = self.client.post("/api/saved-trips", json={"name": "Event", "plan_id": plan["id"]}).json()
+            restored = self.client.get("/api/saved-trips/" + saved["id"]).json()
+            self.assertEqual(restored["settings"]["days"][1]["reservation"], booking)
+            self.assertFalse(any(p["id"] == booking["place_id"] for p in restored["catalogs"][0]["places"]))
+            self.assertEqual(restored["catalogs"][1]["places"][-1]["minutes"], 90)
+            path = f"/api/trips/{restored['plan']['id']}/days/2"
+            for action, body in [("regenerate", {}), ("replan", {"completed": 0, "delay_minutes": 5})]:
+                reply = self.client.post(path + "/" + action, json=body)
+                self.assertEqual(reply.status_code, 200, reply.text)
+                check(reply.json()["preview"]["days"][1])
+
+    def test_catalog_reservation_uses_entered_end_and_rejects_invalid_window(self):
+        booking = {"place_id": "bryant", "start_minute": 720, "end_minute": 785}
+        def create(end):
+            return self.client.post("/api/trips", json=self.settings | {"days": [{"reservation": booking | {"end_minute": end}}]})
+        reply = create(785)
+        self.assertEqual(reply.status_code, 201, reply.text)
+        stop = next(s for s in reply.json()["days"][0]["stops"] if s["place_id"] == "bryant")
+        self.assertEqual(stop["end_minute"], 785)
+        self.assertEqual(create(720).status_code, 422)
+        self.assertEqual(create(1100).status_code, 409)
+
+    def test_multiple_must_sees_and_trip_wide_skips(self):
+        stars = ["market", "bryant", "times-square", "st-patrick", "nypl-shop"]
+        skips = ["mad", "paley"]
+        settings = self.settings | {"catalog": "midtown", "excluded": skips,
+                                    "days": [{"must_visit": stars}, {"must_visit": ["moma"]}]}
+        response = self.client.post("/api/trips", json=settings)
+        self.assertEqual(response.status_code, 201, response.text)
+        plan = response.json()
+        def verify(plan):
+            for day, expected in zip(plan["days"], [stars, ["moma"]]):
+                keys = [s["place_id"] for s in day["stops"]]
+                self.assertTrue(set(expected) <= set(keys))
+                self.assertFalse(set(keys) & set(skips))
+        verify(plan)
+        saved = self.client.post("/api/saved-trips", json={"name": "Favorites", "plan_id": plan["id"]}).json()
+        restored = self.client.get("/api/saved-trips/" + saved["id"]).json()
+        self.assertEqual(restored["settings"]["days"][0]["must_visit"], stars)
+        self.assertEqual(set(restored["settings"]["excluded"]), set(skips))
+        path = f"/api/trips/{restored['plan']['id']}/days/1"
+        res = self.client.post(path + "/replan", json={"completed": 1, "delay_minutes": 5})
+        self.assertEqual(res.status_code, 200, res.text)
+        verify(res.json()["preview"])
+        self.assertEqual(self.client.post(path + "/regenerate", json={"skip": ["bryant"]}).status_code, 422)
+        self.assertEqual(self.client.post("/api/trips", json=settings | {"end_minute": 600}).status_code, 409)
+
+    def test_selected_origin_changes_first_leg_and_survives_reopening(self):
+        settings = self.settings | {"allowed_modes": ["walk"], "ratings": {}, "days": [{"must_visit": "bryant"}]}
+        for invalid in ({k: v for k, v in settings.items() if k != "origin_id"},
+                        settings | {"origin_id": "unknown"}):
+            self.assertEqual(self.client.post("/api/trips", json=invalid).status_code, 422)
+        def plan(origin):
+            reply = self.client.post("/api/trips", json=settings | {"origin_id": origin})
+            self.assertEqual(reply.status_code, 201, reply.text)
+            return reply.json()
+        manhattan = plan("grand-central")
+        brooklyn = plan("atlantic-terminal")
+        self.assertGreater(brooklyn["days"][0]["travel_minutes"], manhattan["days"][0]["travel_minutes"])
+        saved = self.client.post("/api/saved-trips", json={"name": "Brooklyn", "plan_id": brooklyn["id"]}).json()
+        reopened = self.client.get("/api/saved-trips/" + saved["id"]).json()
+        self.assertEqual(reopened["settings"]["origin_id"], "atlantic-terminal")
+        self.assertEqual(reopened["catalogs"][0]["origin"]["name"], "Atlantic Terminal")
+        reply = self.client.post(f"/api/trips/{reopened['plan']['id']}/days/1/replan",
+                                 json={"completed": 0, "delay_minutes": 10})
+        self.assertEqual(reply.status_code, 200, reply.text)
+        self.assertEqual(reply.json()["preview"]["days"][0]["travel_minutes"], brooklyn["days"][0]["travel_minutes"])
 
     def test_reject_unavailable_and_browse_only_commitments(self):
         for choice in ({"must_visit": "liberty-ellis"}, {"must_visit": "luna-park"},

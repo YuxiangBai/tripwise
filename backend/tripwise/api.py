@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, timedelta
 from threading import Lock
 from typing import Annotated, Literal
@@ -11,6 +12,8 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tripwise.feasibility import Conflict
+from tripwise.google_places import resolve_origin
+from tripwise.models import MustVisits
 from tripwise.lab import Scenario, compare
 from tripwise.storage import SavedTrip, StaleRevision, get_store
 from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_regeneration, preview_trip_delay
@@ -31,9 +34,22 @@ class Input(BaseModel):
 class Booking(Input):
     place_id: str
     start_minute: Minute
+    end_minute: Minute | None = None
+    cost_cents: Money | None = None
+
+    @model_validator(mode="after")
+    def check_window(self):
+        if self.end_minute is not None and self.end_minute <= self.start_minute:
+            raise ValueError("Reservation end time must be after its start time.")
+        if self.place_id.startswith("booking:") and self.end_minute is None:
+            raise ValueError("Enter an end time for this reservation.")
+        if self.cost_cents is not None and not self.place_id.startswith("booking:"):
+            raise ValueError("Custom costs apply only to outside reservations.")
+        return self
 
 
 class Preferences(Input):
+    origin_id: str | None = None
     catalog: CatalogName = "nyc"
     on: date
     start_minute: Minute
@@ -52,7 +68,7 @@ class Preferences(Input):
 
 
 class DayChoices(Input):
-    must_visit: str | None = None
+    must_visit: MustVisits = None
     reservation: Booking | None = None
 
     def commitments(self) -> Commitments:
@@ -61,6 +77,7 @@ class DayChoices(Input):
 
 
 class TripRequest(Preferences):
+    origin_id: str = Field(min_length=1)
     days: list[DayChoices] = Field(min_length=1, max_length=5)
 
     @model_validator(mode="after")
@@ -84,7 +101,8 @@ class PlanRequest(Preferences, DayChoices):
         return self
 
     def as_trip(self) -> TripRequest:
-        return TripRequest(**self.model_dump(exclude={"must_visit", "reservation"}),
+        return TripRequest(**self.model_dump(exclude={"must_visit", "reservation", "origin_id"}),
+                           origin_id=self.origin_id if self.origin_id is not None else "grand-central",
                            days=[DayChoices(must_visit=self.must_visit, reservation=self.reservation)])
 
 
@@ -220,27 +238,73 @@ def algorithm_lab(
     return compare(scenario, style, limit_ms)
 
 
+def catalog_provider(store, version, ferry, origin_id):
+    provider = store.provider(version, ferry)
+    if origin_id and origin_id.startswith("google:"):
+        provider.origin = resolve_origin(origin_id)
+    elif origin_id is not None:
+        origin = next((p for p in provider.starting_points if p["id"] == origin_id), None)
+        if origin is None:
+            raise HTTPException(422, "Choose a starting location from this catalog.")
+        provider.origin = origin
+    return provider
+
+
+@app.get("/api/reservation-location")
+def reservation_location(place_id: str):
+    if not place_id.startswith("booking:google:"):
+        raise HTTPException(422, "Choose a reservation location from Google Maps.")
+    location = resolve_origin(place_id.removeprefix("booking:"))
+    return {**location, "id": place_id, "category": "reservation", "available": True,
+            "hours": "00:00-24:00", "admission_cents": 0, "minutes": 60}
+
+
+def apply_booking(provider, on, booking):
+    if booking is None:
+        return
+    if booking.place_id.startswith("booking:"):
+        row = reservation_location(booking.place_id)
+        row["admission_cents"] = booking.cost_cents or 0
+        provider.booked_places[on] = row
+    if booking.end_minute is not None:
+        provider.booked_durations[on] = (booking.place_id, booking.end_minute - booking.start_minute)
+
+
+def saved_provider(store, version, trip):
+    provider = catalog_provider(store, version, "ferry" in trip.days[0].request.allowed_modes, trip.origin_id)
+    for day in trip.days:
+        fixed = day.request.reservation
+        if fixed:
+            apply_booking(provider, day.on, Booking(**booking_settings(fixed)))
+    return provider
+
+
 @app.get("/api/places")
-def places_for_day(on: date, catalog: CatalogName = "nyc", ferry: bool = False):
+def places_for_day(on: date, catalog: CatalogName = "nyc", ferry: bool = False, origin_id: str | None = None):
     store = get_store()
     version = store.sample_id if catalog == "midtown" else store.catalog_id
-    return store.provider(version, ferry).for_day(on)
+    return catalog_provider(store, version, ferry, origin_id).for_day(on)
 
 
 @app.post("/api/trips", status_code=201)
 def create_trip(request: TripRequest) -> TripResponse:
     store = get_store()
     version = store.sample_id if request.catalog == "midtown" else store.catalog_id
-    provider = store.provider(version, "ferry" in request.allowed_modes)
+    provider = catalog_provider(store, version, "ferry" in request.allowed_modes, request.origin_id)
     rows = {p["id"]: p for p in provider.for_day(request.on)["places"]}
     if request.ratings.keys() - {p["category"] for p in rows.values()}:
         raise HTTPException(422, "Unknown interest category.")
-    required = set().union(*(d.commitments().required for d in request.days))
-    if (required | request.excluded) - rows.keys():
+    if request.excluded - rows.keys():
         raise HTTPException(422, "Unknown attraction ID.")
-    for key in sorted(required):
-        if rows[key].get("browse_only"):
-            conflict(Conflict(rows[key]["name"], ("Available to browse only.", rows[key]["note"])))
+    for offset, day in enumerate(request.days):
+        on = request.on + timedelta(days=offset)
+        apply_booking(provider, on, day.reservation)
+        daily_rows = {p["id"]: p for p in provider.for_day(on)["places"]}
+        for key in day.commitments().required:
+            if key not in daily_rows:
+                raise HTTPException(422, "Unknown attraction ID.")
+            if daily_rows[key].get("browse_only"):
+                conflict(Conflict(daily_rows[key]["name"], ("Available to browse only.", daily_rows[key]["note"])))
     result = plan_trip(
         request.on, [d.commitments() for d in request.days],
         start_minute=request.start_minute, end_minute=request.end_minute,
@@ -252,7 +316,7 @@ def create_trip(request: TripRequest) -> TripResponse:
         conflict(result)
     if len(result.days) == 1 and not result.days[0].schedule.legs:
         conflict(Conflict("No visits fit", ("Try more time, a higher budget or different interests.",)))
-    return remember(result, version)
+    return remember(replace(result, origin_id=request.origin_id), version)
 
 
 def lookup(trip_id: str) -> tuple[Trip, int]:
@@ -265,7 +329,7 @@ def lookup(trip_id: str) -> tuple[Trip, int]:
 
 def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration) -> TripPreview:
     prior, catalog_id = snapshot
-    load = get_store().provider(catalog_id, "ferry" in prior.days[0].request.allowed_modes).load
+    load = saved_provider(get_store(), catalog_id, prior).load
     try:
         if isinstance(change_request, Regeneration):
             result = preview_regeneration(prior, day_number - 1, skip=change_request.skip, load=load)
@@ -343,18 +407,26 @@ def list_saved() -> list[SavedTrip]:
     return get_store().list_trips()
 
 
+def booking_settings(fixed):
+    booking = {"place_id": fixed.place.key, "start_minute": fixed.start_minute, "end_minute": fixed.end_minute}
+    if fixed.place.key.startswith("booking:"):
+        booking["cost_cents"] = fixed.place.admission_cents
+    return booking
+
+
 def restore_settings(trip: Trip) -> dict:
     """Recover editable inputs, excluding temporary restrictions from other dates."""
     first = trip.days[0]
     days = []
     for day in trip.days:
         fixed = day.request.reservation
-        booking = {"place_id": fixed.place.key, "start_minute": fixed.start_minute} if fixed else None
+        booking = booking_settings(fixed) if fixed else None
         days.append({"must_visit": day.request.must_visit, "reservation": booking})
     return dict(on=first.on.isoformat(), start_minute=first.request.start_minute,
                 end_minute=first.request.end_minute, budget_cents=trip.budget_cents,
                 allowed_modes=sorted(first.request.allowed_modes), excluded=sorted(trip.excluded),
-                ratings=trip.ratings, style=trip.style, days=days)
+                ratings=trip.ratings, style=trip.style, days=days,
+                **({"origin_id": trip.origin_id} if trip.origin_id else {}))
 
 
 @app.get("/api/saved-trips/{key}")
@@ -362,7 +434,7 @@ def open_saved(key: str) -> OpenTrip:
     store = get_store()
     with saved_errors():
         saved, trip, catalog_id = store.open_trip(key)
-    provider = store.provider(catalog_id, "ferry" in trip.days[0].request.allowed_modes)
+    provider = saved_provider(store, catalog_id, trip)
     return OpenTrip(saved=saved, plan=remember(trip, catalog_id), settings=restore_settings(trip),
                     catalogs=[provider.for_day(day.on) for day in trip.days])
 

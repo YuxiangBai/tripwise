@@ -6,7 +6,7 @@ from dataclasses import dataclass, replace
 from tripwise.feasibility import Conflict, Leg, Schedule, TravelTable, evaluate_route
 from tripwise.greedy import candidate_stops, fill_gaps
 from tripwise.local_search import day_candidates, interactive_day
-from tripwise.models import DayRequest, Place
+from tripwise.models import must_ids, DayRequest, Place
 from tripwise.scoring import Scoring
 
 
@@ -87,7 +87,7 @@ def remaining_request(day: DayRequest, history: tuple[Leg, ...], now: int, spent
         budget_cents=day.budget_cents - spent,
         stop_limit=None if day.stop_limit is None else day.stop_limit - len(history),
         excluded=excluded,
-        must_visit=None if day.must_visit in visited else day.must_visit,
+        must_visit=tuple(key for key in must_ids(day.must_visit) if key not in visited),
         reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
     )
 

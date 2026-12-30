@@ -3,13 +3,13 @@
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
-from itertools import permutations
+from tripwise.greedy import required_orders
 from math import ceil
 
 from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
 from tripwise.local_search import alternative_route, day_candidates, interactive_day
-from tripwise.models import MODES, DayRequest, Place, Visit
+from tripwise.models import MODES, DayRequest, Place, Visit, MustVisits, must_ids
 from tripwise.replan import Preview, remaining_request, replan_after_delay
 
 Loader = Callable[[date], tuple[str, dict[str, Place], TravelTable]]
@@ -17,12 +17,12 @@ Loader = Callable[[date], tuple[str, dict[str, Place], TravelTable]]
 
 @dataclass(frozen=True)
 class Commitments:
-    must_visit: str | None = None
+    must_visit: MustVisits = None
     reservation: tuple[str, int] | None = None
 
     @property
     def required(self) -> set[str]:
-        keys = {self.must_visit} if self.must_visit is not None else set()
+        keys = set(must_ids(self.must_visit))
         if self.reservation:
             keys.add(self.reservation[0])
         return keys
@@ -61,6 +61,7 @@ class Trip:
     ratings: Mapping[str, int]
     style: str
     excluded: frozenset[str]
+    origin_id: str | None = None
 
     @property
     def total_cents(self) -> int:
@@ -75,8 +76,11 @@ class Trip:
 def _reserve(day: DayRequest, origin: str, places: Mapping[str, Place],
              travel: TravelTable, required: set[str]) -> int | Conflict:
     """Price just the commitments. The evaluator defaults to cheapest feasible transport."""
+    if sum(places[key].duration_minutes for key in required) > day.end_minute - day.start_minute:
+        if len(required) > 2:
+            return Conflict("Required stops", ("The visits alone exceed the time available on this day.",))
     costs, failures = [], []
-    for order in permutations(sorted(required)):
+    for order in required_orders(day, origin, sorted(required), places, travel):
         route = evaluate_route(day, origin, [places[k] for k in order], travel)
         if isinstance(route, Conflict):
             failures.append(route)
@@ -170,7 +174,7 @@ def preview_regeneration(
     if skip is None:
         skip = current.skipped
     flexible = {leg.visit.place.key for leg in pending
-                if leg.visit.place.key != day.must_visit and leg.visit != day.reservation}
+                if leg.visit.place.key not in must_ids(day.must_visit) and leg.visit != day.reservation}
     if skip - (flexible | current.skipped):
         raise ValueError("Only upcoming optional stops on this day can be skipped.")
     if history and not pending and skip == current.skipped:

@@ -6,7 +6,7 @@ from fractions import Fraction
 from itertools import permutations
 
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
-from tripwise.models import DayRequest, Place
+from tripwise.models import must_ids, DayRequest, Place
 from tripwise.scoring import Scoring
 
 
@@ -29,9 +29,7 @@ def candidate_stops(
     day: DayRequest, places: Mapping[str, Place], ratings: Mapping[str, int]
 ) -> tuple[list[str], list[Place]]:
     """Both search stages use the same required IDs and rated optional places."""
-    required = []
-    if day.must_visit is not None:
-        required.append(day.must_visit)
+    required = list(must_ids(day.must_visit))
     if day.reservation and day.reservation.place.key not in required:
         required.append(day.reservation.place.key)
 
@@ -40,6 +38,35 @@ def candidate_stops(
         if key not in required and key not in day.excluded and ratings.get(place.category, 0)
     ]
     return required, optional
+
+
+def required_orders(day, origin, required, places, travel):
+    """Enumerate small sets; try time-window and nearby-stop orders for larger days."""
+    if len(required) <= 4:
+        yield from permutations(required)
+        return
+    booking = day.reservation.place.key if day.reservation else None
+    flexible = sorted(key for key in required if key != booking)
+    nearby = []
+    remaining = set(flexible)
+    last = origin
+    while remaining:
+        def travel_rank(key):
+            minutes = min((leg.minutes for leg in travel.get((last, key), ())
+                           if leg.mode in day.allowed_modes), default=1440)
+            return minutes, key
+        last = min(remaining, key=travel_rank)
+        nearby.append(last)
+        remaining.remove(last)
+    orders = (nearby, sorted(flexible, key=lambda k: places[k].closes_minute - places[k].duration_minutes),
+              sorted(flexible, key=lambda k: places[k].opens_minute), flexible)
+    seen = set()
+    for order in orders:
+        for pos in range(len(order) + 1 if booking else 1):
+            trial = tuple(order[:pos] + [booking] + order[pos:] if booking else order)
+            if trial not in seen:
+                seen.add(trial)
+                yield trial
 
 
 def fill_gaps(
@@ -93,7 +120,7 @@ def plan_day(
     *,
     style: str | None = "balanced",
 ) -> Plan | Conflict:
-    """Try both orders of required stops, then grow each feasible route.
+    """Try orders of required stops, then grow each feasible route.
 
     Use the same ID keys for places, travel, must_visit and excluded.
     A missing category rating means zero interest. Required stops still apply.
@@ -110,7 +137,7 @@ def plan_day(
     plans = []
     failures = []
     # permutations([]) yields one empty order, so a day without commitments works too.
-    for order in permutations(required):
+    for order in required_orders(day, origin, required, places, travel):
         stops = [places[key] for key in order]
         seed = evaluate_route(day, origin, stops, travel, penalty=scoring.penalty)
         if isinstance(seed, Conflict):

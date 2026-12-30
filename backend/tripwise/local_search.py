@@ -102,7 +102,7 @@ def day_candidates(
             for leg in travel.get((origin, key), ())
         )
         ranked.append((not required and not direct, minutes - 4 * stars, key))
-    selected = set(required) | {key for _, _, key in sorted(ranked)[:limit - len(required)]}
+    selected = set(required) | {key for _, _, key in sorted(ranked)[:max(0, limit - len(required))]}
     return {key: place for key, place in places.items() if key in selected}
 
 

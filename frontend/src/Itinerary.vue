@@ -3,7 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
-import { useTrip, request, prettyDate, money, admission, clock, styles } from './trip'
+import { mustSees, useTrip, request, prettyDate, money, admission, clock, styles } from './trip'
 import SaveTrip from './SaveTrip.vue'
 import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
@@ -28,7 +28,7 @@ const finished = computed(() => plan.value.completed > 0 && plan.value.completed
 const optionalStops = computed(() => {
   const day = plan.value
   const upcoming = day.stops.slice(day.completed)
-    .filter(s => s.place_id !== choices.value.must_visit && s.place_id !== choices.value.reservation?.place_id)
+    .filter(s => !mustSees(choices.value).includes(s.place_id) && s.place_id !== choices.value.reservation?.place_id)
     .map(s => ({ id: s.place_id, name: s.name }))
   const skipped = active.value.catalogs[index.value].places.filter(p => day.skipped.includes(p.id))
   return [...upcoming, ...skipped]
@@ -154,7 +154,7 @@ function reset() {
       <section class="timeline" aria-label="Itinerary timeline">
         <div class="start-row flex gap-3 items-center">
           <span class="num">S</span>
-          <div><small>Start · {{ clock(active.settings.start_minute) }}</small><strong>Grand Central Terminal</strong></div>
+          <div><small>Start · {{ clock(active.settings.start_minute) }}</small><strong>{{ active.catalogs[index].origin.name }}</strong></div>
         </div>
         <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id">
           <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
@@ -171,7 +171,7 @@ function reset() {
                 <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ admission(placeInfo.get(s.place_id) ?? s) }}</small>
                 <strong>{{ s.name }}</strong>
                 <small v-if="['liberty-ellis', 'staten-island-ferry'].includes(s.place_id)">Round trip · ferry and return time included</small>
-                <small v-if="s.place_id === choices.must_visit" class="tag"><Star/> Must-see</small>
+                <small v-if="mustSees(choices).includes(s.place_id)" class="tag"><Star/> Must-see</small>
                 <small v-if="s.place_id === choices.reservation?.place_id" class="tag"><LockKeyhole/> Reservation</small>
               </div>
             </button>
@@ -211,7 +211,7 @@ function reset() {
             <label>Last completed stop
               <div class="field">
                 <select v-model="completed">
-                  <option v-if="plan.completed === 0" :value="0">Still at Grand Central</option>
+                  <option v-if="plan.completed === 0" :value="0">Still at {{ active.catalogs[index].origin.name }}</option>
                   <option v-for="(s,i) in plan.stops" :key="s.place_id" :value="i+1" :disabled="i+1 < plan.completed">
                     {{ clock(s.end_minute) }} · {{ s.name }}
                   </option>
