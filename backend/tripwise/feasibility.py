@@ -64,15 +64,14 @@ def _check_stops(day: DayRequest, stops: Sequence[Place]) -> Conflict | None:
     return None
 
 
-def _add_stop(
+def extend_schedule(
     day: DayRequest,
     schedule: Schedule,
-    departure: int,
     travel: TravelOption,
     place: Place,
 ) -> Schedule | str:
     """Try one way of reaching the next stop. Return a reason if it fails."""
-    arrival = departure + travel.minutes
+    arrival = schedule.finish_minute(day) + travel.minutes
     start = max(arrival, place.opens_minute)
     if day.reservation and place == day.reservation.place:
         start = day.reservation.start_minute
@@ -139,10 +138,10 @@ def evaluate_route(
         by_finish: dict[int, list[Schedule]] = {}
         reasons = set()
         for schedule in schedules:
-            departure = schedule.finish_minute(day)
             for option in options:
-                result = _add_stop(day, schedule, departure, option, place)
+                result = extend_schedule(day, schedule, option, place)
                 if isinstance(result, str):
+                    departure = schedule.finish_minute(day)
                     time = f"{departure // 60:02d}:{departure % 60:02d}"
                     reasons.add(f"{option.mode} at {time}: {result}")
                     continue

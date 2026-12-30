@@ -8,6 +8,7 @@ import './style.css'
 import App from './App.vue'
 import Planner from './Planner.vue'
 import Itinerary from './Itinerary.vue'
+import AlgorithmLab from './AlgorithmLab.vue'
 import MyTrips from './MyTrips.vue'
 import { useTrip } from './trip'
 
@@ -16,6 +17,7 @@ const router = createRouter({
   routes: [
     { path: '/', component: Planner },
     { path: '/itinerary/:savedId?', name: 'itinerary', component: Itinerary },
+    { path: '/lab', component: AlgorithmLab },
     { path: '/my-trips', component: MyTrips },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ],

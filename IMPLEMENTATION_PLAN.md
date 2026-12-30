@@ -114,7 +114,7 @@ Use a light travel theme with warm neutrals, deep teal accents and NYC photograp
 
 ## Build sequence
 
-**Steps 1–8 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough). Install the backend requirements below before running the full test suite.
+**Steps 1–9 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough) or the [Algorithm Lab](#step-9-walkthrough). Install the backend requirements below before running the full test suite.
 
 The first example calculates arrival times by hand. The second uses the shared route evaluator. The third chooses stops and transportation for a sample Thursday in Midtown. Add `--compare` to show what local search changes. The fourth previews changes after lunch. Run these commands from the project root.
 
@@ -259,6 +259,24 @@ Open [TripWise](http://127.0.0.1:5173/) and choose **Try sample trip**. Select *
 | Delete | `DELETE /api/saved-trips/{id}?revision=1` | Supply the actual current revision. A stale update or deletion returns HTTP 409. |
 
 Run `python3 -m unittest tests.test_storage -v` from the backend directory. [Storage tests](backend/tests/test_storage.py) use temporary SQLite files and check for changes in the catalog, earlier progress, stale edits and independent copies.
+
+### Step 9 walkthrough
+
+Open the [Algorithm Lab](http://127.0.0.1:5173/#/lab) from the top navigation. Expand a route to inspect each visit time and travel mode. These fixed, single-day examples leave the current itinerary and saved trips alone.
+
+1. **60-minute puzzle.** Greedy chooses the gallery because 5/35 is greater than 4/30. Its remaining 25 minutes cannot fit another stop. Local search replaces the gallery with the garden and library. Both exact searches confirm that 8 points is the maximum. Greedy's optimality gap is `(8 − 5) / 8 × 100 = 37.5%`.
+2. **Midtown afternoon.** Choose Balanced and allow 2,000 ms for each exact solver. Compare six places on Thursday, January 14, 2027, starting at Grand Central Terminal at 11:30 with $65, a 15:00 MoMA reservation and a 17:00 finish. On a completed run the scores are 8.032 for greedy, 10.840 after local search and 11.206 for both exact solvers. The gap falls from 28.32% to 3.27%. Backtracking visits 13,866 search states, including the empty starting route. Branch and bound visits 6,530. Try changing the style to see how costs and travel affect the results.
+3. **Full day in Midtown.** This uses all nine places and the sample trip commitments. Set the exact search limit to 1 ms. An interrupted search may have a feasible itinerary or no answer yet. It never proves an optimum. The lab displays gaps only when at least one exact search finishes with a positive optimum, and hides the gap for any interrupted search.
+
+**Why the comparison works**
+
+- [Backtracking](backend/tripwise/exact.py) tries each unused eligible place and each allowed way to get there. It uses the same [leg checks](backend/tripwise/feasibility.py) and [scoring](backend/tripwise/scoring.py) as the planner. It considers stopping at every nonempty route that satisfies the commitments. As in greedy, an empty day is a fallback when no rated stop fits and there are no commitments.
+- **Branch and bound** reserves time, money and stop slots for required visits. It counts how many of the shortest optional visits could still fit with instant travel. It then awards that many of the highest remaining ratings and ignores all future penalties. This estimate can be too optimistic, but every real continuation scores at most that much. If even this score cannot beat a known route, the entire branch can be skipped. Tied routes can share the same best score.
+- **Trade-off.** At each stop the number of possible orders and travel choices multiplies. For up to n places and m modes per leg there can be n! × mⁿ full routes alone. Pruning can save work, though checking the bound takes time. The interactive planner still uses greedy and local search. These examples measure quality for their specific inputs and scoring rules and give no guarantee for other dates or multi-day trips.
+
+[The lab endpoint](backend/tripwise/lab.py) runs all four solvers with the same inputs. Try [the Midtown API example](http://127.0.0.1:8000/api/lab?scenario=midtown&style=balanced&limit_ms=2000). The limit applies separately to each exact search. Each runtime measures a single solver call on the server and excludes network and rendering time. Local search includes its greedy start. Use **Run again** to see timing variability.
+
+Run `python3 -m unittest tests.test_exact tests.test_lab -v` from the backend directory. [Solver tests](backend/tests/test_exact.py) check 48 seeded cases against the fixed-order evaluator. [Lab tests](backend/tests/test_lab.py) cover the examples, time limits and gap rules.
 
 ### Milestones
 

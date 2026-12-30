@@ -9,11 +9,12 @@ from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tripwise.catalog import CATALOG, load_midtown
 from tripwise.feasibility import Conflict
+from tripwise.lab import Scenario, compare
 from tripwise.storage import SavedTrip, StaleRevision, get_store
 from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_regeneration, preview_trip_delay
 
@@ -24,6 +25,7 @@ categories = {p["category"] for p in catalog["places"]}
 
 Minute = Annotated[int, Field(strict=True, ge=0, le=1440)]
 Money = Annotated[int, Field(strict=True, ge=0)]
+Style = Literal["balanced", "budget", "efficient", "relaxed", "explorer"]
 Mode = Literal["walk", "subway", "taxi"]
 
 
@@ -42,7 +44,7 @@ class Preferences(Input):
     end_minute: Minute
     budget_cents: Money
     ratings: dict[str, Annotated[int, Field(strict=True, ge=0, le=5)]]
-    style: Literal["balanced", "budget", "efficient", "relaxed", "explorer"] = "balanced"
+    style: Style = "balanced"
     allowed_modes: set[Mode] = Field(default={"walk", "subway", "taxi"}, min_length=1)
     excluded: set[str] = Field(default_factory=set)
 
@@ -216,6 +218,15 @@ def remember(trip: Trip, catalog_id: int) -> TripResponse:
 
 def conflict(error: Conflict):
     raise HTTPException(409, detail={"place": error.place_name, "reasons": error.reasons})
+
+
+@app.get("/api/lab")
+def algorithm_lab(
+    scenario: Scenario = "puzzle", style: Style = "balanced",
+    limit_ms: Annotated[int, Query(ge=0, le=2000)] = 500,
+):
+    """Time each solver on one fixed example. Each exact search gets its own limit."""
+    return compare(scenario, style, limit_ms)
 
 
 @app.get("/api/places")

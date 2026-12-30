@@ -1,7 +1,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { ArrowUpRight, CircleHelp, X, Route, LoaderCircle, Bookmark } from 'lucide-vue-next'
+import { ArrowUpRight, CircleHelp, FlaskConical, X, Route, LoaderCircle, Bookmark } from 'lucide-vue-next'
 import { useTrip } from './trip'
 
 const trip = useTrip()
@@ -21,6 +21,9 @@ async function demo() {
       </RouterLink>
       <div class="flex items-center gap-6">
         <button class="link help" @click="help.showModal()"><CircleHelp/> How it works</button>
+        <RouterLink class="link lab-link" to="/lab" aria-label="Algorithm Lab">
+          <FlaskConical/><span><span class="lab-prefix">Algorithm </span>Lab</span>
+        </RouterLink>
         <RouterLink class="link library-link" to="/my-trips"><Bookmark/>My trips</RouterLink>
         <template v-if="route.name !== 'itinerary'">
           <RouterLink v-if="trip.active" :to="trip.itineraryPath" class="secondary"><Route/> My itinerary</RouterLink>
