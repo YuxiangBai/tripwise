@@ -1,15 +1,68 @@
-"""Small, offline Midtown catalog. All transportation figures are demo estimates."""
+"""Snapshot-backed NYC attraction data. All transportation figures are demo estimates."""
 
 import json
 from datetime import date
 from itertools import permutations
 from math import asin, ceil, cos, radians, sin, sqrt
 from pathlib import Path
+from typing import Protocol
 
 from tripwise.feasibility import TravelTable
+from tripwise.transport import options
 from tripwise.models import Place, TravelOption
 
-CATALOG = Path(__file__).with_name("midtown.json")
+CATALOG = Path(__file__).with_name("nyc.json")
+MIDTOWN = Path(__file__).with_name("midtown.json")
+DayData = tuple[str, dict[str, Place], TravelTable]
+
+
+class AttractionProvider(Protocol):
+    """One consistent version for display, generation and subsequent revisions."""
+
+    def for_day(self, on: date) -> dict: ...
+    def load(self, on: date) -> DayData: ...
+
+
+class LocalProvider:
+    """Resolve a stored weekly schedule into the same daily data for UI and planner."""
+
+    def __init__(self, data: dict, ferry: bool = False):
+        self.ferry = ferry
+        self.data = data
+        seen = {data["origin"]["id"]}
+        for row in data["places"]:
+            if row["id"] in seen:
+                raise ValueError(f"Duplicate location ID {row['id']}")
+            seen.add(row["id"])
+            if len(row["hours"]) != 7:
+                raise ValueError(f"Expected seven weekdays for {row['id']}")
+            if row["admission_cents"] is None and not row.get("browse_only"):
+                raise ValueError(f"Missing price for {row['id']}")
+
+    def for_day(self, on: date) -> dict:
+        weekday = on.weekday()
+        rows = []
+        for row in self.data["places"]:
+            if self.data.get("routing_version") == 2 and row.get("browse_only") == "ferry":
+                row = dict(row)
+                if self.ferry:
+                    row.pop("browse_only")
+                if row["id"] == "liberty-ellis":
+                    row.update(hours=["09:00-16:30"]*7, hours_kind="window",
+                               note="Five hours from The Battery including security, both islands and return. Confirm sailing times and tickets.")
+                    if on.month == 12 and on.day == 25:
+                        row["hours"] = [None]*7
+            price = row.get("weekday_cents", {}).get(str(weekday), row["admission_cents"])
+            hours = row["hours"][weekday]
+            rows.append({
+                **row, "hours": hours, "admission_cents": price,
+                "price_kind": "free" if price == 0 else row.get("price_kind", "standard"),
+                "available": bool(hours) and not row.get("browse_only"),
+            })
+        return {"origin": self.data["origin"], "places": rows, "checked_on": self.data["checked_on"]}
+
+    def load(self, on: date) -> DayData:
+        return _planning_data(self.for_day(on), self.data.get("routing_version") == 2)
 
 
 def _minute(clock: str) -> int:
@@ -38,30 +91,29 @@ def _options(km: float) -> list[TravelOption]:
     return options
 
 
-def load_midtown(on: date, *, data: dict | None = None) -> tuple[str, dict[str, Place], TravelTable]:
-    """Return the origin ID, open places by ID and the day's directed travel table.
+def load_midtown(on: date) -> DayData:
+    """Fixed nine-place fixture for examples and reproducible benchmarks."""
+    return LocalProvider(json.loads(MIDTOWN.read_text(encoding="utf-8"))).load(on)
 
-    Hours are regular Monday–Sunday intervals. No holidays or real-time closures.
-    """
-    if data is None:
-        data = json.loads(CATALOG.read_text(encoding="utf-8"))
+
+def _planning_data(data: dict, citywide: bool = False) -> DayData:
     start = data["origin"]
     coordinates = {start["id"]: (start["lat"], start["lon"])}
+    zones = {start["id"]: "Manhattan"}
     places = {}
     for row in data["places"]:
-        hours = row["hours"][on.weekday()]
-        if hours is None:
+        if not row["available"]:
             continue
-        opens, closes = map(_minute, hours.split("-"))
+        opens, closes = map(_minute, row["hours"].split("-"))
         key = row["id"]
-        if key in coordinates:
-            raise ValueError(f"Duplicate location ID {key}")
         places[key] = Place(row["name"], row["minutes"], row["admission_cents"],
                             opens, closes, category=row["category"], place_id=key)
+        zones[key] = {"city-island": "City Island", "rockaway": "Rockaway", "staten-island-ferry": "Manhattan"}.get(key, row.get("borough"))
         coordinates[key] = (row["lat"], row["lon"])
 
     travel = {
-        (a, b): _options(_distance_km(coordinates[a], coordinates[b]))
+        (a, b): (options(coordinates[a], zones[a], coordinates[b], zones[b]) if citywide
+                 else _options(_distance_km(coordinates[a], coordinates[b])))
         for a, b in permutations(coordinates, 2)
     }
     return start["id"], places, travel

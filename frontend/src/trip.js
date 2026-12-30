@@ -1,6 +1,13 @@
 import { defineStore } from 'pinia'
 
 export const money = cents => '$' + (cents / 100).toFixed(cents % 100 ? 2 : 0)
+export function admission(place) {
+  if (place.admission_cents == null) return 'Check price'
+  if (!place.admission_cents) return 'Free'
+  const prefix = { from: 'From ', suggested: 'Suggested ', estimate: 'Est. ' }
+  return (prefix[place.price_kind] ?? '') + money(place.admission_cents)
+}
+
 export const clock = minute =>
   String(Math.floor(minute / 60)).padStart(2, '0') + ':' + String(minute % 60).padStart(2, '0')
 export function minutes(time) {
@@ -39,7 +46,8 @@ export function tripDates({ on, days }) {
   })
 }
 
-export const loadPlaces = dates => Promise.all(dates.map(on => request('places?on=' + on)))
+export const loadPlaces = (dates, catalog = 'nyc', ferry = false) =>
+  Promise.all(dates.map(on => request('places?on=' + on + '&catalog=' + catalog + '&ferry=' + ferry)))
 
 export async function request(path, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch('/api/' + path, {
@@ -91,8 +99,9 @@ export const useTrip = defineStore('trip', {
       this.error = ''
       try {
         const settings = demo ? sample() : JSON.parse(JSON.stringify(this.draft))
-        const places = catalogs ?? await loadPlaces(tripDates(settings))
-        const plan = await request('trips', settings)
+        const catalog = demo ? 'midtown' : 'nyc'
+        const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"))
+        const plan = await request('trips', { ...settings, catalog })
         const saved = demo ? null : this.active?.saved
         this.active = { plan, original: plan, settings, catalogs: places, index: 0, saved }
         this.draft = JSON.parse(JSON.stringify(settings))

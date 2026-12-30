@@ -1,9 +1,9 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Clock3, Check, X, Footprints, TrainFront, CarFront, Star, LockKeyhole, MapPin,
-  ArrowRight, LoaderCircle, TimerReset, Receipt, Map, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
-import { useTrip, request, prettyDate, money, clock, styles } from './trip'
+import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
+  ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
+import { useTrip, request, prettyDate, money, admission, clock, styles } from './trip'
 import SaveTrip from './SaveTrip.vue'
 import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
@@ -14,6 +14,7 @@ const active = computed(() => trip.active)
 const itinerary = computed(() => active.value?.plan)
 const index = computed(() => active.value.index)
 const plan = computed(() => itinerary.value.days[index.value])
+const placeInfo = computed(() => new Map(active.value.catalogs[index.value].places.map(p => [p.id, p])))
 const choices = computed(() => active.value.settings.days[index.value])
 const multi = computed(() => itinerary.value.days.length > 1)
 const dates = computed(() => itinerary.value.days.map(d => d.on))
@@ -38,7 +39,7 @@ const spending = ref('')
 const reply = ref(null)
 const problem = ref('')
 const loading = ref(false)
-const icons = { walk: Footprints, subway: TrainFront, taxi: CarFront }
+const icons = { walk: Footprints, subway: TrainFront, taxi: CarFront, ferry: Ship }
 const revised = computed(() => reply.value?.preview.days[index.value])
 function selectDay(i) {
   trip.active.index = i
@@ -120,7 +121,7 @@ function reset() {
     <div class="summary flex items-end justify-between flex-wrap gap-4">
       <div>
         <div class="eyebrow">{{ prettyDate(plan.on) }} · {{ styles[active.settings.style][0] }}</div>
-        <h2 class="trip-title">{{ active.saved?.name || (multi ? itinerary.days.length + ' days in Midtown' : 'Your day in Midtown') }}</h2>
+        <h2 class="trip-title">{{ active.saved?.name || (multi ? itinerary.days.length + ' days in NYC' : 'Your day in NYC') }}</h2>
       </div>
       <div class="day-actions flex flex-wrap items-center gap-3">
         <SaveTrip/>
@@ -147,7 +148,7 @@ function reset() {
       <p class="note">{{ plan.skipped.length ? 'Regenerate this day to reconsider skipped stops.' : 'No visits fit this day’s hours, budget and preferences without repeating a stop.' }}</p>
     </section>
     <button v-if="plan.stops.length" class="switch secondary" @click="showMap = !showMap">
-      <List v-if="showMap"/><Map v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
+      <List v-if="showMap"/><MapIcon v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
     </button>
     <div v-if="plan.stops.length" class="route-body" :class="{ mapping: showMap }">
       <section class="timeline" aria-label="Itinerary timeline">
@@ -159,6 +160,7 @@ function reset() {
           <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
           <div class="transfer flex items-center gap-2">
             <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }}
+            <span v-if="s.via">· {{ s.via }}</span>
             <span v-if="s.fare_cents">· {{ money(s.fare_cents) }}</span>
             <span v-if="s.arrival_minute < s.start_minute">· Wait {{ s.start_minute - s.arrival_minute }} min</span>
           </div>
@@ -166,8 +168,9 @@ function reset() {
             <button class="grow flex items-center gap-3 text-left" @click="selected = s.place_id">
               <span class="num">{{ i+1 }}</span>
               <div>
-                <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ s.admission_cents ? money(s.admission_cents) : 'Free' }}</small>
+                <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ admission(placeInfo.get(s.place_id) ?? s) }}</small>
                 <strong>{{ s.name }}</strong>
+                <small v-if="['liberty-ellis', 'staten-island-ferry'].includes(s.place_id)">Round trip · ferry and return time included</small>
                 <small v-if="s.place_id === choices.must_visit" class="tag"><Star/> Must-see</small>
                 <small v-if="s.place_id === choices.reservation?.place_id" class="tag"><LockKeyhole/> Reservation</small>
               </div>
@@ -177,7 +180,7 @@ function reset() {
               :disabled="loading" @click="openChange(false, i+1)"><TimerReset/></button>
           </div>
         </article>
-        <p class="note mt-5">Travel times, fares and admission costs are estimates. Food and shopping are extra.</p>
+        <p class="note mt-5">Travel times, fares and admission costs are estimates. Check water crossings, transit connections and ticket availability. Food and shopping are extra.</p>
       </section>
       <RouteMap :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
     </div>

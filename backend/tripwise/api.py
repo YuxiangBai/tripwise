@@ -1,10 +1,8 @@
 """Local API for one traveler. Run from backend with python3 -m uvicorn tripwise.api:app."""
 
-import json
 from collections import OrderedDict
 from contextlib import contextmanager
 from datetime import date, timedelta
-from functools import partial
 from threading import Lock
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -12,21 +10,18 @@ from uuid import uuid4
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from tripwise.catalog import CATALOG, load_midtown
 from tripwise.feasibility import Conflict
 from tripwise.lab import Scenario, compare
 from tripwise.storage import SavedTrip, StaleRevision, get_store
 from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_regeneration, preview_trip_delay
 
-app = FastAPI(title="TripWise", description="One to five days in Midtown. Local minutes and US cents.")
-catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
-ids = {p["id"] for p in catalog["places"]}
-categories = {p["category"] for p in catalog["places"]}
+app = FastAPI(title="TripWise", description="One to five days in NYC. Local minutes and US cents.")
+CatalogName = Literal["nyc", "midtown"]
 
 Minute = Annotated[int, Field(strict=True, ge=0, le=1440)]
 Money = Annotated[int, Field(strict=True, ge=0)]
 Style = Literal["balanced", "budget", "efficient", "relaxed", "explorer"]
-Mode = Literal["walk", "subway", "taxi"]
+Mode = Literal["walk", "subway", "taxi", "ferry"]
 
 
 class Input(BaseModel):
@@ -39,6 +34,7 @@ class Booking(Input):
 
 
 class Preferences(Input):
+    catalog: CatalogName = "nyc"
     on: date
     start_minute: Minute
     end_minute: Minute
@@ -52,10 +48,6 @@ class Preferences(Input):
     def check_inputs(self):
         if self.start_minute >= self.end_minute:
             raise ValueError("Finish time must be after start time.")
-        if self.ratings.keys() - categories:
-            raise ValueError("Unknown interest category.")
-        if self.excluded - ids:
-            raise ValueError("Unknown attraction ID.")
         return self
 
 
@@ -76,8 +68,6 @@ class TripRequest(Preferences):
         if self.on > date.max - timedelta(days=len(self.days) - 1):
             raise ValueError("Choose an earlier start date.")
         required = set().union(*(d.commitments().required for d in self.days))
-        if required - ids:
-            raise ValueError("Unknown attraction ID.")
         if required & self.excluded:
             raise ValueError("A required place cannot also be excluded.")
         if not required and not any(self.ratings.values()):
@@ -112,6 +102,7 @@ class Stop(BaseModel):
     place_id: str
     name: str
     mode: Mode
+    via: str = ""
     travel_minutes: int
     fare_cents: int
     admission_cents: int
@@ -190,7 +181,7 @@ def describe(day: PlannedDay) -> DayResponse:
     for leg in schedule.legs:
         visit = leg.visit
         stops.append(Stop(
-            place_id=visit.place.key, name=visit.place.name, mode=leg.travel.mode,
+            place_id=visit.place.key, name=visit.place.name, mode=leg.travel.mode, via=leg.travel.via,
             travel_minutes=leg.travel.minutes, fare_cents=leg.travel.fare_cents,
             admission_cents=visit.place.admission_cents, arrival_minute=leg.arrival_minute,
             start_minute=visit.start_minute, end_minute=visit.end_minute,
@@ -230,35 +221,38 @@ def algorithm_lab(
 
 
 @app.get("/api/places")
-def places_for_day(on: date):
+def places_for_day(on: date, catalog: CatalogName = "nyc", ferry: bool = False):
     store = get_store()
-    return day_catalog(on, store.catalog(store.catalog_id))
-
-
-def day_catalog(on: date, catalog: dict):
-    """Include closed locations so the traveler can see why a stop is unavailable."""
-    return {
-        "origin": catalog["origin"],
-        "places": [{**row, "hours": row["hours"][on.weekday()]} for row in catalog["places"]],
-        "checked_on": catalog["checked_on"],
-    }
+    version = store.sample_id if catalog == "midtown" else store.catalog_id
+    return store.provider(version, ferry).for_day(on)
 
 
 @app.post("/api/trips", status_code=201)
 def create_trip(request: TripRequest) -> TripResponse:
     store = get_store()
+    version = store.sample_id if request.catalog == "midtown" else store.catalog_id
+    provider = store.provider(version, "ferry" in request.allowed_modes)
+    rows = {p["id"]: p for p in provider.for_day(request.on)["places"]}
+    if request.ratings.keys() - {p["category"] for p in rows.values()}:
+        raise HTTPException(422, "Unknown interest category.")
+    required = set().union(*(d.commitments().required for d in request.days))
+    if (required | request.excluded) - rows.keys():
+        raise HTTPException(422, "Unknown attraction ID.")
+    for key in sorted(required):
+        if rows[key].get("browse_only"):
+            conflict(Conflict(rows[key]["name"], ("Available to browse only.", rows[key]["note"])))
     result = plan_trip(
         request.on, [d.commitments() for d in request.days],
         start_minute=request.start_minute, end_minute=request.end_minute,
         budget_cents=request.budget_cents, ratings=request.ratings, style=request.style,
         allowed_modes=frozenset(request.allowed_modes), excluded=frozenset(request.excluded),
-        load=partial(load_midtown, data=store.catalog(store.catalog_id)),
+        load=provider.load,
     )
     if isinstance(result, Conflict):
         conflict(result)
     if len(result.days) == 1 and not result.days[0].schedule.legs:
         conflict(Conflict("No visits fit", ("Try more time, a higher budget or different interests.",)))
-    return remember(result, store.catalog_id)
+    return remember(result, version)
 
 
 def lookup(trip_id: str) -> tuple[Trip, int]:
@@ -271,7 +265,7 @@ def lookup(trip_id: str) -> tuple[Trip, int]:
 
 def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration) -> TripPreview:
     prior, catalog_id = snapshot
-    load = partial(load_midtown, data=get_store().catalog(catalog_id))
+    load = get_store().provider(catalog_id, "ferry" in prior.days[0].request.allowed_modes).load
     try:
         if isinstance(change_request, Regeneration):
             result = preview_regeneration(prior, day_number - 1, skip=change_request.skip, load=load)
@@ -368,9 +362,9 @@ def open_saved(key: str) -> OpenTrip:
     store = get_store()
     with saved_errors():
         saved, trip, catalog_id = store.open_trip(key)
-    source = store.catalog(catalog_id)
+    provider = store.provider(catalog_id, "ferry" in trip.days[0].request.allowed_modes)
     return OpenTrip(saved=saved, plan=remember(trip, catalog_id), settings=restore_settings(trip),
-                    catalogs=[day_catalog(day.on, source) for day in trip.days])
+                    catalogs=[provider.for_day(day.on) for day in trip.days])
 
 
 @app.put("/api/saved-trips/{key}")

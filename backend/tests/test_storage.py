@@ -10,7 +10,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from tripwise.api import app
-from tripwise.catalog import CATALOG
+from tripwise.catalog import MIDTOWN
 from tripwise.storage import TripStore
 
 
@@ -19,7 +19,7 @@ class SavedTripTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "test.sqlite3"
-        self.store = TripStore(self.path)
+        self.store = TripStore(self.path, MIDTOWN)
         self.enterContext(patch("tripwise.api.get_store", side_effect=lambda: self.store))
         self.cache = OrderedDict()
         self.enterContext(patch("tripwise.api._snapshots", self.cache))
@@ -55,10 +55,10 @@ class SavedTripTests(unittest.TestCase):
         second = self.save("Original", self.plan)
         self.assertEqual(first["name"], "Winter's trip 🚇")
         self.cache.clear()
-        self.store = TripStore(self.path)
+        self.store = TripStore(self.path, MIDTOWN)
         self.assertEqual(self.client.get("/api/saved-trips").json(), [second, first])
         with patch("tripwise.api.plan_trip", side_effect=AssertionError("Reopening must never plan")), \
-             patch("tripwise.api.load_midtown", side_effect=AssertionError("Use stored estimates")):
+             patch("tripwise.catalog.LocalProvider.load", side_effect=AssertionError("Use stored estimates")):
             restored = self.open(first)
             self.assertEqual(restored["saved"], first)
             self.assertEqual(restored["settings"], self.settings)
@@ -94,7 +94,7 @@ class SavedTripTests(unittest.TestCase):
 
     def test_catalog_changes_leave_saved_places_and_prices_alone(self):
         saved = self.save("Old prices", self.plan)
-        data = json.loads(CATALOG.read_text())
+        data = json.loads(MIDTOWN.read_text())
         data["places"][0]["name"] = "New name"
         data["places"][0]["admission_cents"] = 9999
         seed = self.path.with_suffix(".json")

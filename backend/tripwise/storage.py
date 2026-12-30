@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, TypeAdapter
 
-from tripwise.catalog import CATALOG
+from tripwise.catalog import CATALOG, MIDTOWN, AttractionProvider, LocalProvider
 from tripwise.trip import Trip
 
 DEFAULT_DATABASE = Path(__file__).resolve().parents[1] / "tripwise.sqlite3"
@@ -39,7 +39,6 @@ class TripStore:
     def __init__(self, path: Path, seed: Path = CATALOG):
         self.path = path
         # Keep old catalogs available to the trips that used them.
-        payload = json.dumps(json.loads(seed.read_text(encoding="utf-8")), sort_keys=True)
         with self.connection() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS catalogs (
@@ -61,8 +60,14 @@ class TripStore:
                     snapshot TEXT NOT NULL
                 );
             """)
-            db.execute("INSERT OR IGNORE INTO catalogs(payload) VALUES (?)", (payload,))
-            self.catalog_id = db.execute("SELECT id FROM catalogs WHERE payload = ?", (payload,)).fetchone()[0]
+            self.sample_id = self._register(db, MIDTOWN)
+            self.catalog_id = self._register(db, seed)
+
+    @staticmethod
+    def _register(db: sqlite3.Connection, path: Path) -> int:
+        payload = json.dumps(json.loads(path.read_text(encoding="utf-8")), sort_keys=True)
+        db.execute("INSERT OR IGNORE INTO catalogs(payload) VALUES (?)", (payload,))
+        return db.execute("SELECT id FROM catalogs WHERE payload = ?", (payload,)).fetchone()[0]
 
     @contextmanager
     def connection(self):
@@ -76,10 +81,10 @@ class TripStore:
         finally:
             db.close()
 
-    def catalog(self, catalog_id: int) -> dict:
+    def provider(self, catalog_id: int, ferry: bool = False) -> AttractionProvider:
         with self.connection() as db:
             row = db.execute("SELECT payload FROM catalogs WHERE id = ?", (catalog_id,)).fetchone()
-        return json.loads(row["payload"])
+        return LocalProvider(json.loads(row["payload"]), ferry)
 
     def list_trips(self) -> list[SavedTrip]:
         with self.connection() as db:

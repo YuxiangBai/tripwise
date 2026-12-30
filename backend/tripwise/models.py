@@ -33,13 +33,14 @@ class TravelOption:
     minutes: int
     fare_cents: int = 0
     access_walk_minutes: int = 0
+    via: str = ""
 
     @property
     def walking_minutes(self) -> int:
         return self.minutes if self.mode == "walk" else self.access_walk_minutes
 
     def __post_init__(self):
-        if self.mode not in MODES or self.minutes < 0 or self.fare_cents < 0:
+        if self.mode not in MODES | {"ferry"} or self.minutes < 0 or self.fare_cents < 0:
             raise ValueError("Check the travel mode, duration and fare.")
         if not 0 <= self.access_walk_minutes <= self.minutes:
             raise ValueError("Access walks are included in door-to-door travel time.")
@@ -71,5 +72,5 @@ class DayRequest:
             raise ValueError("Visit limit cannot be negative.")
         if not 0 <= self.start_minute <= self.end_minute <= 24 * 60:
             raise ValueError("The request must fit within one day.")
-        if self.budget_cents < 0 or not self.allowed_modes <= MODES:
+        if self.budget_cents < 0 or not self.allowed_modes <= (MODES | {"ferry"}):
             raise ValueError("Check the budget and allowed modes.")

@@ -71,6 +71,14 @@ def extend_schedule(
     place: Place,
 ) -> Schedule | str:
     """Try one way of reaching the next stop. Return a reason if it fails."""
+    if place.key == "staten-island-ferry":
+        crossed = travel.mode == "ferry" or any(leg.travel.mode == "ferry" for leg in schedule.legs)
+    elif travel.mode == "ferry":
+        crossed = any(leg.visit.place.key == "staten-island-ferry" for leg in schedule.legs)
+    else:
+        crossed = False
+    if crossed:
+        return "Choose the sightseeing round trip or use the crossing to visit Staten Island."
     arrival = schedule.finish_minute(day) + travel.minutes
     start = max(arrival, place.opens_minute)
     if day.reservation and place == day.reservation.place:

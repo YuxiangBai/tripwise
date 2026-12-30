@@ -47,6 +47,6 @@ async function demo() {
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>
       <li>Use Save trip to name your plan. Find it in My trips and save again after making changes.</li>
     </ol>
-    <p class="note">This local demo uses nine Midtown places, regular weekly hours and estimated fares and travel times. Some dates may have free time. Saved trips stay on this computer. Refreshing discards unsaved edits. Check venue hours before traveling.</p>
+    <p class="note">The NYC catalog includes browse-only places. The sample uses nine Midtown stops. Hours and travel times are estimates. Routes do not account for every water crossing or subway connection. Some dates may have free time. Saved trips stay on this computer. Refreshing discards unsaved edits. Check venue hours before traveling.</p>
   </dialog>
 </template>

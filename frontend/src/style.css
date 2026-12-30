@@ -89,6 +89,9 @@ button[aria-pressed=true] { color: var(--teal); border-color: #4f9a8b; backgroun
 .styles button { justify-content: start; padding: 12px; text-align: left; }
 .styles strong { min-width: 98px; font-size: 14px; }
 .styles span { color: #50635e; font-weight: 420; font-size: 13px; flex-grow: 1; }
+.results-count, .place-details { color: #455e59; font-size: 13px; margin-top: 10px; }
+.place-details a { color: var(--teal); text-decoration: underline; }
+.place .icon:disabled { opacity: .45; }
 .places { height: 330px; overflow: auto; padding: 0 5px 0 0; }
 .place { padding: 12px 9px; border-bottom: 1px solid var(--faint); font-size: 14px; }
 .place small,.timeline small { display: block; color: var(--muted); font-size: 13px; }

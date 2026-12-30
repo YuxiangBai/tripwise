@@ -8,7 +8,7 @@ from math import ceil
 
 from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
-from tripwise.local_search import alternative_route, optimize_day
+from tripwise.local_search import alternative_route, day_candidates, interactive_day
 from tripwise.models import MODES, DayRequest, Place, Visit
 from tripwise.replan import Preview, remaining_request, replan_after_delay
 
@@ -138,7 +138,7 @@ def plan_trip(
         limit = max(len(commitments[i].required), ceil(len(available) / days_left))
         request = replace(day.request, budget_cents=day.reserved_cents + share, excluded=blocked,
                           stop_limit=limit if days_left > 1 else None)
-        result = optimize_day(request, day.origin, day.places, day.travel, ratings, style=style)
+        result = interactive_day(request, day.origin, day.places, day.travel, ratings, style=style)
         if isinstance(result, Conflict):
             return Conflict(f"Day {i + 1} · {result.place_name}", result.reasons)
         current = PlannedDay(day.on, request, result.schedule, day.reserved_cents)
@@ -181,7 +181,7 @@ def preview_regeneration(
     now = current.resume_minute if current.resume_minute is not None else day.start_minute
     remaining = remaining_request(day, history, now, current.spent_cents)
     remaining = replace(remaining, excluded=remaining.excluded | skip)
-    result = optimize_day(remaining, location, places, travel, trip.ratings, style=trip.style)
+    result = interactive_day(remaining, location, places, travel, trip.ratings, style=trip.style)
     if isinstance(result, Conflict):
         return result
 
@@ -189,6 +189,7 @@ def preview_regeneration(
     if future.legs == pending and skip == current.skipped:
         # A deterministic optimizer can pick the same route again. Offer a real
         # alternative rather than treating a duplicate as a new suggestion.
+        places = day_candidates(remaining, location, places, travel, trip.ratings)
         future = alternative_route(future, remaining, location, places, travel, trip.ratings, trip.style)
         if future is None:
             suggestion = ("Try skipping an optional stop or editing your trip." if flexible

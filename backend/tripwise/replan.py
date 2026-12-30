@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 
 from tripwise.feasibility import Conflict, Leg, Schedule, TravelTable, evaluate_route
 from tripwise.greedy import candidate_stops, fill_gaps
-from tripwise.local_search import optimize_day
+from tripwise.local_search import day_candidates, interactive_day
 from tripwise.models import DayRequest, Place
 from tripwise.scoring import Scoring
 
@@ -74,12 +74,19 @@ def _repair(
 def remaining_request(day: DayRequest, history: tuple[Leg, ...], now: int, spent: int) -> DayRequest:
     """Remove completed commitments and deduct actual spending exactly once."""
     visited = {leg.visit.place.key for leg in history}
+    excluded = day.excluded | visited
+    if any(leg.travel.mode == "ferry" for leg in history):
+        excluded = excluded | {"staten-island-ferry"}
+    modes = day.allowed_modes
+    if "staten-island-ferry" in visited:
+        modes = modes - {"ferry"}
     return replace(
         day,
+        allowed_modes=modes,
         start_minute=now,
         budget_cents=day.budget_cents - spent,
         stop_limit=None if day.stop_limit is None else day.stop_limit - len(history),
-        excluded=day.excluded | visited,
+        excluded=excluded,
         must_visit=None if day.must_visit in visited else day.must_visit,
         reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
     )
@@ -130,8 +137,9 @@ def replan_after_delay(
     if isinstance(replay, Schedule):
         method, future = "replay", replay
     else:
-        repair = _repair(order, scoring, location, places, travel)
-        rebuilt = optimize_day(remaining, location, places, travel, ratings, style=style)
+        shortlist = day_candidates(remaining, location, places, travel, ratings)
+        repair = _repair(order, scoring, location, shortlist, travel)
+        rebuilt = interactive_day(remaining, location, places, travel, ratings, style=style)
         if isinstance(rebuilt, Conflict):
             if repair is None:
                 return rebuilt

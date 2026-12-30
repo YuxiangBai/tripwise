@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, evaluate_route
-from tripwise.local_search import SearchResult, _neighbors, optimize_day
+from tripwise.local_search import SearchResult, _neighbors, day_candidates, interactive_day, optimize_day
 from tripwise.models import DayRequest, Place, TravelOption, Visit
 from tripwise.scoring import STYLES, UNITS_PER_STAR, Scoring
 
@@ -39,6 +39,25 @@ class LocalSearchTests(unittest.TestCase):
         self.assertEqual(result.score, 8 * UNITS_PER_STAR)
         self.assertEqual([step.move for step in result.improvements], ["one-for-two"])
         self.assertFalse(result.timed_out)
+
+    def test_expansion_recovers_short_visits_outside_the_initial_ten(self):
+        # Ten 35-minute galleries fill the shortlist. Only one can fit.
+        places = {key: Place(key, 35, 0, category="art") for key in "ABCDEFGHIJ"}
+        for key in "KLM":
+            places[key] = Place(key, 30, 0, category="history")
+        travel = {pair: [TravelOption("walk", 0)] for pair in permutations(["start", *places], 2)}
+        day = replace(self.day, excluded=frozenset({"K"}))
+        pool = day_candidates(day, "start", places, travel, self.ratings)
+        fixed = optimize_day(day, "start", pool, travel, self.ratings, style=None)
+        self.assertEqual(fixed.score, 5 * UNITS_PER_STAR)
+        args = day, "start", places, travel, self.ratings
+        expanded = interactive_day(*args, style=None)
+        self.assertEqual(set(route(expanded)), {"L", "M"})
+        self.assertEqual(expanded.score, 8 * UNITS_PER_STAR)
+        with patch("tripwise.local_search.monotonic", side_effect=[0, 1]):
+            interrupted = interactive_day(*args, style=None)
+        self.assertTrue(interrupted.timed_out)
+        self.assertEqual(interrupted.schedule, fixed.schedule)
 
     def test_one_for_two_checks_both_orders(self):
         self.places["C"] = replace(self.places["C"], closes_minute=30)

@@ -38,11 +38,12 @@ function draw() {
     L.polyline(coords, { color: '#007769', weight: 4, dashArray: '7 7' }).addTo(layers)
   }
   ;[origin, ...points].forEach((p, i) => {
-    const muted = i && (!p.hours || props.excluded.includes(p.id))
-    const badge = i ? (props.stops ? String(i) : p.id === props.must ? '★' : '●') : 'S'
+    const muted = i && (!p.available || props.excluded.includes(p.id))
+    const compact = i && !props.stops && p.id !== props.must && points.length > 15
+    const badge = compact ? '' : i ? (props.stops ? String(i) : p.id === props.must ? '★' : '●') : 'S'
     const icon = L.divIcon({
       className: 'pin' + (muted ? ' muted' : '') + (!i ? ' start' : ''),
-      html: badge, iconSize: [32, 32]
+      html: badge, iconSize: compact ? [15, 15] : [32, 32]
     })
     const marker = L.marker(coords[i], { icon, title: p.name }).addTo(layers)
     marker.bindTooltip(p.name, { direction: 'top', offset: [0, -16] })
@@ -71,7 +72,7 @@ onBeforeUnmount(() => { observer?.disconnect(); map?.remove() })
 </script>
 
 <template>
-  <section class="map-frame" aria-label="Midtown map">
+  <section class="map-frame" aria-label="New York City map">
     <div class="map" ref="host"></div>
     <button class="icon fit" aria-label="Fit all stops" @click="fit"><Maximize2/></button>
     <small class="map-key">{{ failed ? 'Some map tiles unavailable · ' : '' }}S · Grand Central {{ stops ? ' · Visit order only' : '' }}</small>

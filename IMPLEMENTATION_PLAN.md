@@ -114,7 +114,7 @@ Use a light travel theme with warm neutrals, deep teal accents and NYC photograp
 
 ## Build sequence
 
-**Steps 1–9 complete.** [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough) or the [Algorithm Lab](#step-9-walkthrough). Install the backend requirements below before running the full test suite.
+**Steps 1–9 and 10A–10E complete.** See the [citywide catalog walkthrough](NYC_CATALOG_PLAN.md#how-to-use-the-citywide-catalog) for the 100-place planner. Earlier steps describe the original nine-place demo. [Start the app](#step-5-walkthrough) and try the [three-day walkthrough](#step-6-walkthrough) or the [Algorithm Lab](#step-9-walkthrough). Install the backend requirements below before running the full test suite.
 
 The first example calculates arrival times by hand. The second uses the shared route evaluator. The third chooses stops and transportation for a sample Thursday in Midtown. Add `--compare` to show what local search changes. The fourth previews changes after lunch. Run these commands from the project root.
 
@@ -194,13 +194,15 @@ Open [TripWise](http://127.0.0.1:5173/) and select **Try sample trip**. The samp
 **How the pieces work together**
 
 1. [Trip setup](frontend/src/Planner.vue) collects the date, hours, daily budget, transportation, interests and required visits. [Pinia](frontend/src/trip.js) keeps the draft separate from the current itinerary. Vite forwards requests under `/api` to FastAPI.
-2. [FastAPI](backend/tripwise/api.py) serves the nine Midtown places and their weekly hours at `GET /api/places?on=2027-01-14`. The original one-day endpoint validates `POST /api/plans` and calls the same optimizer as the Python example. A 422 response signals invalid inputs. A 409 explains a planning conflict. Explore the request fields in the [interactive API docs](http://127.0.0.1:8000/docs).
+2. [FastAPI](backend/tripwise/api.py) serves the nine Midtown demo places at `GET /api/places?on=2027-01-14&catalog=midtown`. Omit the catalog parameter for the expanded NYC catalog. The original one-day endpoint validates `POST /api/plans` and calls the same optimizer as the Python example. A 422 response signals invalid inputs. A 409 explains a planning conflict. Explore the request fields in the [interactive API docs](http://127.0.0.1:8000/docs).
 3. [The itinerary](frontend/src/Itinerary.vue) renders the stops, costs and travel times returned by Python. The [map](frontend/src/RouteMap.vue) connects stops in visit order. Its lines are schematic. Fares and travel times are estimates. The timeline works even if OpenStreetMap images fail to load.
 4. In the original one-day API, a delay sends the plan ID and progress to `POST /api/plans/{plan_id}/replan`. For the demo the body is `{"completed": 2, "delay_minutes": 45, "spent_cents": null}`. A null amount uses estimated spending or the last spending correction plus subsequent costs. The server returns a separate plan ID for the preview. Only applying the preview changes the plan the browser uses.
 
 The API keeps the last 128 working plans and previews in one server process. Restarting clears these temporary IDs. [Saved trips](#step-8-walkthrough) survive a restart and receive fresh working IDs when opened.
 
 ### Step 6 walkthrough
+
+The numeric examples below use the original Midtown dataset. Since Step 10A, new trips in the UI use all five boroughs and may choose different stops. Use `catalog="midtown"` in the trip request to repeat the original fixture through the API.
 
 In [TripWise](http://127.0.0.1:5173/), keep January 14, 2027, the default hours, $120 and all three transportation modes. Choose **3 days** and leave the interest ratings and Balanced style unchanged. Star Bryant Park on Day 1 and reserve the Museum of Modern Art at 3 PM on Day 3. Generate the itinerary.
 

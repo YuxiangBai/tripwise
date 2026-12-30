@@ -6,6 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from tripwise.api import app
+from tripwise.catalog import MIDTOWN
 from tripwise.storage import TripStore
 from tripwise.models import Place, TravelOption
 
@@ -14,7 +15,7 @@ class ApiTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.enterContext(patch("tripwise.api.get_store", return_value=TripStore(Path(temp.name) / "test.sqlite3")))
+        self.enterContext(patch("tripwise.api.get_store", return_value=TripStore(Path(temp.name) / "test.sqlite3", MIDTOWN)))
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.request = dict(on="2027-01-14", start_minute=540, end_minute=1080,
@@ -64,7 +65,7 @@ class ApiTests(unittest.TestCase):
         response = self.client.post("/api/plans/expired/replan", json={"completed": 1, "delay_minutes": 0})
         self.assertEqual(response.status_code, 404)
 
-    @patch("tripwise.api.load_midtown")
+    @patch("tripwise.catalog.LocalProvider.load")
     def test_lunch_example_through_http(self, load):
         # Same 60-minute gallery and 3 PM tour as the Python example.
         places = {"moma": Place("Tour", 60, 2500, place_id="moma"),

@@ -41,7 +41,7 @@ async function save(copy) {
   <dialog ref="dialog" class="save-dialog" aria-labelledby="save-title" @cancel="saving && $event.preventDefault()">
     <button type="button" class="icon close" aria-label="Close" :disabled="saving" @click="dialog.close()"><X/></button>
     <h2 id="save-title">{{ trip.active.saved ? 'Update trip' : 'Save trip' }}</h2>
-    <p class="sub">{{ trip.active.plan.days.length }} {{ trip.active.plan.days.length === 1 ? 'day' : 'days' }} in Midtown · {{ money(trip.active.plan.total_cents) }} estimated</p>
+    <p class="sub">{{ trip.active.plan.days.length }} {{ trip.active.plan.days.length === 1 ? 'day' : 'days' }} in NYC · {{ money(trip.active.plan.total_cents) }} estimated</p>
     <form @submit.prevent="save(false)">
       <label>Trip name
         <div class="field"><input ref="nameField" v-model="name" required maxlength="80" placeholder="Midtown weekend" :disabled="saving"></div>
