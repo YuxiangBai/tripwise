@@ -23,6 +23,12 @@ class AttractionProvider(Protocol):
     def load(self, on: date) -> DayData: ...
 
 
+def routing_zone(place):
+    key = place["id"].removeprefix("start:")
+    return {"city-island": "City Island", "rockaway": "Rockaway",
+            "staten-island-ferry": "Manhattan"}.get(key, place.get("borough", "Manhattan"))
+
+
 class LocalProvider:
     """Resolve a stored weekly schedule into the same daily data for UI and planner."""
 
@@ -43,10 +49,16 @@ class LocalProvider:
             if row["admission_cents"] is None and not row.get("browse_only"):
                 raise ValueError(f"Missing price for {row['id']}")
 
+        for row in sorted(data["places"], key=lambda p: p["name"].casefold()):
+            self.starting_points.append({
+                "id": "start:" + row["id"], "name": row["name"],
+                "lat": row["lat"], "lon": row["lon"], "borough": row.get("borough", "Manhattan"),
+            })
+
     def for_day(self, on: date) -> dict:
         weekday = on.weekday()
         rows = []
-        starts_on_island = self.origin.get("borough") == "Staten Island"
+        starts_on_island = routing_zone(self.origin) == "Staten Island"
         for row in self.data["places"]:
             if self.data.get("routing_version") == 2 and row.get("browse_only") == "ferry":
                 row = dict(row)
@@ -114,7 +126,7 @@ def load_midtown(on: date) -> DayData:
 def _planning_data(data: dict, citywide: bool = False) -> DayData:
     start = data["origin"]
     coordinates = {start["id"]: (start["lat"], start["lon"])}
-    zones = {start["id"]: start.get("borough", "Manhattan")}
+    zones = {start["id"]: routing_zone(start)}
     places = {}
     for row in data["places"]:
         if not row["available"]:
@@ -123,7 +135,7 @@ def _planning_data(data: dict, citywide: bool = False) -> DayData:
         key = row["id"]
         places[key] = Place(row["name"], row["minutes"], row["admission_cents"],
                             opens, closes, category=row["category"], place_id=key)
-        zones[key] = {"city-island": "City Island", "rockaway": "Rockaway", "staten-island-ferry": "Manhattan"}.get(key, row.get("borough"))
+        zones[key] = routing_zone(row)
         coordinates[key] = (row["lat"], row["lon"])
 
     travel = {
@@ -131,4 +143,9 @@ def _planning_data(data: dict, citywide: bool = False) -> DayData:
                  else _options(_distance_km(coordinates[a], coordinates[b])))
         for a, b in permutations(coordinates, 2)
     }
+    # A visit at the starting point needs no ride, even for taxi-only trips.
+    if start["id"].startswith("start:"):
+        attraction = start["id"].removeprefix("start:")
+        if attraction in places:
+            travel[start["id"], attraction] = [TravelOption(mode, 0) for mode in ("walk", "subway", "taxi", "ferry")]
     return start["id"], places, travel

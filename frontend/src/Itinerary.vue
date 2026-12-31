@@ -64,6 +64,7 @@ const updates = computed(() => {
       const details = []
       if (old.start_minute !== now.start_minute) details.push(clock(old.start_minute) + ' → ' + clock(now.start_minute))
       if (old.end_minute !== now.end_minute) details.push('Ends ' + clock(old.end_minute) + ' → ' + clock(now.end_minute))
+      if (old.travel_minutes !== now.travel_minutes) details.push('Travel ' + old.travel_minutes + ' → ' + now.travel_minutes + ' min')
       if (old.mode !== now.mode) details.push(old.mode + ' → ' + now.mode)
       if (details.length) changes.push({ name: old.name, text: details.join('\n') })
     }
@@ -168,6 +169,10 @@ function reset() {
       <div><small>Upcoming costs</small><strong>{{ money(itinerary.pending_cents) }}</strong></div>
       <div><small>Unallocated</small><strong>{{ money(itinerary.remaining_cents) }}</strong></div>
     </div>
+    <p v-if="active.catalogs[index].locations_unavailable" class="note" role="status">
+      Showing your saved itinerary. To recalculate while Google location lookup is unavailable,
+      <RouterLink to="/" class="link">edit the trip</RouterLink> and choose built-in locations.
+    </p>
     <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
     <div class="metrics flex flex-wrap">
       <span><MapPin/>{{ plan.stops.length }} {{ plan.stops.length === 1 ? 'stop' : 'stops' }}</span>
@@ -191,7 +196,7 @@ function reset() {
         <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id">
           <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
           <div class="transfer flex items-center gap-2">
-            <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }}
+            <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }} · {{ s.travel_source === 'google' ? 'Google Routes' : 'TripWise estimate' }}
             <span v-if="s.via">· {{ s.via }}</span>
             <span v-if="s.fare_cents">· {{ money(s.fare_cents) }}</span>
             <span v-if="s.arrival_minute < s.start_minute">· Wait {{ s.start_minute - s.arrival_minute }} min</span>
@@ -204,6 +209,7 @@ function reset() {
                 <strong>{{ s.name }}</strong>
                 <small v-if="['liberty-ellis', 'staten-island-ferry'].includes(s.place_id)">Round trip · ferry and return time included</small>
                 <small v-if="mustSees(choices).includes(s.place_id)" class="tag"><Star/> Must-see</small>
+                <small v-if="isBooked(s.place_id)">Estimated arrival {{ clock(s.arrival_minute) }} · {{ s.start_minute - s.arrival_minute }} min before booking</small>
                 <small v-if="isBooked(s.place_id)" class="tag"><LockKeyhole/> Reservation added · {{ clock(s.start_minute) }}</small>
               </div>
             </button>
@@ -224,6 +230,7 @@ function reset() {
             <small v-if="bookingPolicies[s.place_id].detail">{{ bookingPolicies[s.place_id].detail }}</small>
           </div>
         </article>
+        <p v-if="plan.route_omissions?.length" class="note">Removed after checking travel times: {{ plan.route_omissions.join(', ') }}.</p>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Check water crossings, transit connections and ticket availability. Food and shopping are extra.</p>
       </section>
       <RouteMap :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
@@ -296,6 +303,12 @@ function reset() {
           <p v-if="revised.stops.length === completed">Free time for the rest of the day</p>
         </div>
         <p v-if="reply.reasons.length" class="note">Original route · {{ reply.reasons[0] }}</p>
+        <div v-for="fixed in bookingsFor(revised)" :key="fixed.place_id" class="note">
+          <template v-for="stop in revised.stops.slice(completed).filter(s => s.place_id === fixed.place_id)" :key="stop.place_id">
+            {{ stop.name }} · estimated arrival {{ clock(stop.arrival_minute) }} · booking {{ clock(stop.start_minute) }}
+            ({{ stop.travel_source === 'google' ? 'Google Routes' : 'TripWise estimate' }})
+          </template>
+        </div>
         <div class="updates">
           <div v-for="u in updates" :key="u.name"><strong>{{ u.name }}</strong><span>{{ u.text }}</span></div>
           <p v-if="!updates.length">{{ regenerating ? 'Your skip list changed. The schedule stays the same.' : 'Your remaining visits still fit at their scheduled times.' }}</p>

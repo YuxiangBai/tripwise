@@ -60,6 +60,17 @@ class TripTests(unittest.TestCase):
         self.assertIn("bryant", trip.days[-1].scheduled)
         self.assertLessEqual(trip.total_cents, 12001)
 
+    def test_dinner_ending_after_day_reports_reservation_hours(self):
+        dinner = Place("Steakhouse", 90, 0, place_id="dinner")
+        def load(on):
+            return "hotel", {"dinner": dinner}, {("hotel", "dinner"): [TravelOption("subway", 20)]}
+        commitments = Commitments(reservation=("dinner", 1080))
+        conflict = build(commitments, load=load)
+        self.assertIn("18:00–19:30", conflict.reasons[0])
+        self.assertIn("09:00–18:00", conflict.reasons[0])
+        trip = build(commitments, load=load, end_minute=1170)
+        self.assertEqual(trip.days[0].schedule.legs[-1].visit.end_minute, 1170)
+
     def test_required_stop_conflicts(self):
         cases = [
             (build(Commitments("bryant"), Commitments(reservation=("bryant", 600))), "another day"),

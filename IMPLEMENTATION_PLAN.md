@@ -178,7 +178,7 @@ python3 -m venv .venv
 source .venv/bin/activate
 python3 -m pip install -r requirements.txt
 python3 -m unittest -q
-python3 -m uvicorn tripwise.api:app --host 127.0.0.1 --port 8000
+python3 -m tripwise.dev
 ```
 
 In the second terminal, install the frontend packages and start Vite. Use `npm run build` to check the production build separately.

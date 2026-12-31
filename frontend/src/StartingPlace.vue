@@ -1,5 +1,5 @@
 <script setup>
-import { nextTick, onMounted, ref } from 'vue'
+import { nextTick, onMounted, onBeforeUnmount, ref } from 'vue'
 import { MapPin } from 'lucide-vue-next'
 import { loadGoogleMaps } from './googleMaps'
 const props = defineProps({
@@ -30,7 +30,9 @@ async function changeLocation() {
   await nextTick()
   host.value?.firstElementChild?.focus()
 }
-onMounted(search)
+function unavailable() { error.value = 'Google address search is unavailable. Choose a built-in location or retry.' }
+onMounted(() => { window.addEventListener('tripwise-maps-error', unavailable); search() })
+onBeforeUnmount(() => window.removeEventListener('tripwise-maps-error', unavailable))
 </script>
 <template>
   <div class="origin-card" role="group" :aria-label="label">

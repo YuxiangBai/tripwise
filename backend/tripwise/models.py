@@ -44,6 +44,7 @@ class TravelOption:
     fare_cents: int = 0
     access_walk_minutes: int = 0
     via: str = ""
+    source: str = "local"
 
     @property
     def walking_minutes(self) -> int:

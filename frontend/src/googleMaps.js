@@ -1,5 +1,6 @@
 export const mapsKey = import.meta.env.VITE_GOOGLE_MAPS_KEY
 let pending
+window.gm_authFailure = () => window.dispatchEvent(new Event('tripwise-maps-error'))
 
 export function loadGoogleMaps() {
   if (!mapsKey) return Promise.reject(new Error('Configure a Google Maps demo key to load the map.'))
@@ -7,13 +8,16 @@ export function loadGoogleMaps() {
   if (!pending) {
     pending = new Promise((resolve, reject) => {
       const script = document.createElement('script')
+      const timeout = setTimeout(() => script.onerror(), 10000)
       window.tripwiseMapsReady = () => {
+        clearTimeout(timeout)
         delete window.tripwiseMapsReady
         resolve(window.google.maps)
       }
       const params = new URLSearchParams({ key: mapsKey, loading: 'async', callback: 'tripwiseMapsReady', v: 'weekly' })
       script.src = 'https://maps.googleapis.com/maps/api/js?' + params
       script.onerror = () => {
+        clearTimeout(timeout)
         script.remove()
         delete window.tripwiseMapsReady
         pending = null

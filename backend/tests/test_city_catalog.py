@@ -1,6 +1,9 @@
 """Citywide catalog checks. The Midtown fixture remains a separate regression suite."""
 
 import json
+import os
+
+import httpx
 import unittest
 from collections import Counter
 from datetime import date, timedelta
@@ -8,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from tripwise.api import app
@@ -196,6 +200,64 @@ class CityApiTests(unittest.TestCase):
         reply = self.client.post("/api/trips", json=self.settings | {"origin_id": "st-george-terminal",
                                  "allowed_modes": ["walk"], "days": [{"must_visit": "lighthouse-museum"}]})
         self.assertEqual(reply.status_code, 201, reply.text)
+
+    def test_catalog_attraction_start_survives_save_and_reopen(self):
+        catalog = self.client.get("/api/places", params={"on": THURSDAY.isoformat()}).json()
+        origins = {p["id"] for p in catalog["starting_points"]}
+        self.assertTrue(all("start:" + p["id"] in origins for p in catalog["places"]))
+        settings = self.settings | {"origin_id": "start:bryant", "ratings": {},
+                                    "days": [{"must_visit": "bryant"}]}
+        with patch("tripwise.api.resolve_origin", side_effect=AssertionError("Unexpected Google lookup")):
+            trip = self.client.post("/api/trips", json=settings)
+            self.assertEqual(trip.status_code, 201, trip.text)
+            stop = trip.json()["days"][0]["stops"][0]
+            self.assertEqual((stop["place_id"], stop["travel_minutes"]), ("bryant", 0))
+            saved = self.client.post("/api/saved-trips", json={"name": "Park", "plan_id": trip.json()["id"]}).json()
+            restored = self.client.get("/api/saved-trips/" + saved["id"]).json()
+            self.assertEqual(restored["settings"]["origin_id"], "start:bryant")
+            self.assertEqual(restored["catalogs"][0]["origin"]["name"], "Bryant Park")
+
+    def test_routes_quota_allows_generation_and_each_preview_using_local_estimates(self):
+        settings = self.settings | {"days": [{"reservation": {"place_id": "bryant",
+                                    "start_minute": 720, "end_minute": 750}}]}
+        with patch.dict(os.environ, TRIPWISE_GOOGLE_MAPS_KEY="demo"), patch("tripwise.google_routes.httpx.Client") as client:
+            google = client.return_value.__enter__.return_value
+            google.post.return_value = httpx.Response(429, request=httpx.Request("POST", "https://example.org"))
+            result = self.client.post("/api/trips", json=settings)
+            self.assertEqual(result.status_code, 201, result.text)
+            trip = result.json()
+            self.assertEqual(trip["days"][0]["stops"][0]["travel_source"], "local")
+            path = f"/api/trips/{trip['id']}/days/1/"
+            for action, body in [("regenerate", {}), ("replan", {"completed": 0, "delay_minutes": 10}),
+                                 ("booking", {"place_id": "bryant", "start_minute": 780, "end_minute": 810})]:
+                reply = self.client.post(path + action, json=body)
+                self.assertEqual(reply.status_code, 200, reply.text)
+                stops = reply.json()["preview"]["days"][0]["stops"]
+                self.assertTrue(all(s["travel_source"] == "local" for s in stops))
+                self.assertIn("bryant", [s["place_id"] for s in stops])
+            self.assertEqual(google.post.call_count, 4)
+
+    def test_saved_custom_locations_open_during_outage_and_recover(self):
+        location = {"id": "google:test", "borough": "Manhattan", "lat": 40.752, "lon": -73.978, "name": "Hotel"}
+        booking = {"place_id": "booking:google:test", "start_minute": 720, "end_minute": 780, "cost_cents": 500}
+        with patch("tripwise.api.resolve_origin", return_value=location) as resolve:
+            result = self.client.post("/api/trips", json=self.settings | {"origin_id": location["id"], "days": [{"reservation": booking}]})
+            self.assertEqual(result.status_code, 201, result.text)
+            trip = result.json()
+            saved = self.client.post("/api/saved-trips", json={"name": "Lunch", "plan_id": trip["id"]}).json()
+            path = "/api/saved-trips/" + saved["id"]
+            resolve.side_effect = HTTPException(503, "Quota exceeded")
+            reopened = self.client.get(path).json()
+            self.assertEqual(reopened["plan"]["days"], trip["days"])
+            self.assertEqual(reopened["settings"]["origin_id"], location["id"])
+            self.assertEqual(reopened["settings"]["days"][0]["reservation"], booking)
+            self.assertTrue(reopened["catalogs"][0]["locations_unavailable"])
+            self.assertNotIn("lat", reopened["catalogs"][0]["origin"])
+            preview = self.client.post(f"/api/trips/{reopened['plan']['id']}/days/1/regenerate", json={})
+            self.assertEqual(preview.status_code, 503)
+            resolve.side_effect = None
+            self.assertEqual(self.client.get(path).json()["catalogs"][0]["origin"], location)
+            self.assertEqual(self.client.post(f"/api/trips/{trip['id']}/days/1/regenerate", json={}).status_code, 200)
 
     def test_google_place_id_survives_save_and_regeneration(self):
         origin = {"id": "google:example", "borough": "Brooklyn", "lat": 40.6845,

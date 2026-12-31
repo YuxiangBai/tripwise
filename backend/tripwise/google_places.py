@@ -2,12 +2,20 @@
 
 import os
 import re
+from collections import OrderedDict
+from threading import Lock
+from time import monotonic
 
 import httpx
 from fastapi import HTTPException
 
 COUNTIES = {"New York County": "Manhattan", "Kings County": "Brooklyn",
             "Queens County": "Queens", "Bronx County": "Bronx", "Richmond County": "Staten Island"}
+
+
+# Briefly reuse a verified selection across catalog loads, generation and previews.
+_recent = OrderedDict()
+_lock = Lock()
 
 
 def resolve_origin(origin_id: str) -> dict:
@@ -17,6 +25,12 @@ def resolve_origin(origin_id: str) -> dict:
     key = os.environ.get("TRIPWISE_GOOGLE_MAPS_KEY")
     if not key:
         raise HTTPException(503, "Google address lookup needs a demo key on the server.")
+    cache_key = (key, place_id)
+    with _lock:
+        hit = _recent.get(cache_key)
+        if hit and hit[0] > monotonic():
+            return hit[1].copy()
+        _recent.pop(cache_key, None)
     try:
         response = httpx.get(f"https://places.googleapis.com/v1/places/{place_id}",
                              params={"languageCode": "en"},
@@ -40,5 +54,10 @@ def resolve_origin(origin_id: str) -> dict:
             or borough not in COUNTIES.values() or lat is None or lon is None
             or not (40.49 <= lat <= 40.92 and -74.26 <= lon <= -73.70)):
         raise HTTPException(422, "Choose a location within the five boroughs of New York City.")
-    return {"id": origin_id, "borough": borough, "lat": lat, "lon": lon,
+    location = {"id": origin_id, "borough": borough, "lat": lat, "lon": lon,
             "name": place.get("displayName", {}).get("text") or place.get("formattedAddress") or "Selected location"}
+    with _lock:
+        _recent[cache_key] = (monotonic() + 900, location)
+        if len(_recent) > 256:
+            _recent.popitem(last=False)
+    return location.copy()

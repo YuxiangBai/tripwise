@@ -1,5 +1,6 @@
 """Local API for one traveler. Run from backend with python3 -m uvicorn tripwise.api:app."""
 
+import os
 from collections import OrderedDict
 from contextlib import contextmanager
 from dataclasses import replace
@@ -12,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from tripwise.feasibility import Conflict
+from tripwise.google_routes import check_bookings
 from tripwise.google_places import resolve_origin
 from tripwise.models import MustVisits
 from tripwise.lab import Scenario, compare
@@ -140,6 +142,7 @@ class Stop(BaseModel):
     mode: Mode
     via: str = ""
     travel_minutes: int
+    travel_source: str = "local"
     fare_cents: int
     admission_cents: int
     arrival_minute: int
@@ -152,6 +155,7 @@ class DayResponse(BaseModel):
     reservations: list[Booking]
     on: date
     skipped: list[str]
+    route_omissions: list[str]
     spent_cents: int
     reserved_cents: int
     resume_minute: int | None
@@ -220,14 +224,14 @@ def describe(day: PlannedDay) -> DayResponse:
         visit = leg.visit
         stops.append(Stop(
             place_id=visit.place.key, name=visit.place.name, mode=leg.travel.mode, via=leg.travel.via,
-            travel_minutes=leg.travel.minutes, fare_cents=leg.travel.fare_cents,
+            travel_minutes=leg.travel.minutes, travel_source=leg.travel.source, fare_cents=leg.travel.fare_cents,
             admission_cents=visit.place.admission_cents, arrival_minute=leg.arrival_minute,
             start_minute=visit.start_minute, end_minute=visit.end_minute,
         ))
     return DayResponse(
         reservation=booking_settings(day.request.bookings[0]) if day.request.bookings else None,
         reservations=[booking_settings(b) for b in day.request.bookings],
-        on=day.on, skipped=sorted(day.skipped), stops=stops, completed=day.completed, spent_cents=day.spent_cents,
+        route_omissions=list(day.route_omissions), on=day.on, skipped=sorted(day.skipped), stops=stops, completed=day.completed, spent_cents=day.spent_cents,
         reserved_cents=day.reserved_cents, resume_minute=day.resume_minute,
         total_cents=schedule.total_cents, travel_minutes=schedule.travel_minutes,
         walking_minutes=schedule.walking_minutes, wait_minutes=schedule.wait_minutes,
@@ -338,6 +342,9 @@ def create_trip(request: TripRequest) -> TripResponse:
         conflict(result)
     if len(result.days) == 1 and not result.days[0].schedule.legs:
         conflict(Conflict("No visits fit", ("Try more time, a higher budget or different interests.",)))
+    result = check_bookings(result, range(len(result.days)), provider, os.getenv("TRIPWISE_GOOGLE_MAPS_KEY"))
+    if isinstance(result, Conflict):
+        conflict(result)
     return remember(replace(result, origin_id=request.origin_id), version)
 
 
@@ -351,7 +358,8 @@ def lookup(trip_id: str) -> tuple[Trip, int]:
 
 def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration | BookingWindow) -> TripPreview:
     prior, catalog_id = snapshot
-    load = saved_provider(get_store(), catalog_id, prior).load
+    provider = saved_provider(get_store(), catalog_id, prior)
+    load = provider.load
     try:
         if isinstance(change_request, BookingWindow):
             result = preview_booking(prior, day_number - 1, change_request.place_id, change_request.start_minute,
@@ -365,6 +373,9 @@ def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay |
     if isinstance(result, Conflict):
         conflict(result)
     updated, change = result
+    updated = check_bookings(updated, [day_number - 1], provider, os.getenv("TRIPWISE_GOOGLE_MAPS_KEY"))
+    if isinstance(updated, Conflict):
+        conflict(updated)
     return TripPreview(
         preview=remember(updated, catalog_id), method=change.method, resume_minute=change.resume_minute,
         spent_cents=change.spent_cents,
@@ -464,9 +475,31 @@ def open_saved(key: str) -> OpenTrip:
     store = get_store()
     with saved_errors():
         saved, trip, catalog_id = store.open_trip(key)
-    provider = saved_provider(store, catalog_id, trip)
+    try:
+        provider = saved_provider(store, catalog_id, trip)
+        catalogs = [provider.for_day(day.on) for day in trip.days]
+    except HTTPException as exc:
+        if exc.status_code not in (422, 503):
+            raise
+        # The saved schedule can be displayed without resolving any coordinates.
+        # Never feed this display-only catalog to a routing calculation.
+        google_start = (trip.origin_id or "").startswith("google:")
+        provider = catalog_provider(store, catalog_id, "ferry" in trip.days[0].request.allowed_modes,
+                                    None if google_start else trip.origin_id)
+        catalogs = []
+        for day in trip.days:
+            data = provider.for_day(day.on)
+            if google_start:
+                data["origin"] = {"id": trip.origin_id, "name": "Saved Google starting point"}
+            for booking in day.request.bookings:
+                place = booking.place
+                if place.key.startswith("booking:"):
+                    data["places"].append({"id": place.key, "name": place.name,
+                                           "admission_cents": place.admission_cents, "minutes": place.duration_minutes})
+            data["locations_unavailable"] = True
+            catalogs.append(data)
     return OpenTrip(saved=saved, plan=remember(trip, catalog_id), settings=restore_settings(trip),
-                    catalogs=[provider.for_day(day.on) for day in trip.days])
+                    catalogs=catalogs)
 
 
 @app.put("/api/saved-trips/{key}")

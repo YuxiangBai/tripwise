@@ -14,12 +14,27 @@ import RouteMap from './RouteMap.vue'
 const trip = useTrip()
 const { draft, step, error, busy } = storeToRefs(trip)
 const router = useRouter()
+const useBuiltInStart = ref(!mapsKey || (!!draft.value.origin_id && !draft.value.origin_id.startsWith('google:')))
+function switchStartingMethod() {
+  useBuiltInStart.value = !useBuiltInStart.value
+  draft.value.origin_id = ''
+  error.value = ''
+}
 const selected = ref('')
 const loading = ref(false)
 const index = ref(0)
 const dates = computed(() => tripDates(draft.value))
 const catalogs = ref([])
 const catalog = computed(() => catalogs.value[index.value])
+const startGroups = computed(() => {
+  const groups = new Map()
+  for (const point of catalog.value?.starting_points ?? []) {
+    const group = point.id.startsWith('start:') ? point.borough : 'Transit hubs'
+    if (!groups.has(group)) groups.set(group, [])
+    groups.get(group).push(point)
+  }
+  return groups
+})
 const choices = computed(() => draft.value.days[index.value])
 const starred = computed(() => mustSees(choices.value))
 const bookings = computed(() => [...bookingsFor(choices.value)].sort((a,b) => a.start_minute - b.start_minute))
@@ -111,15 +126,22 @@ async function loadCatalog() {
   loading.value = true
   try {
     const data = await loadPlaces(dates.value, "nyc", draft.value.allowed_modes.includes("ferry"), draft.value.origin_id)
+    if (current !== sequence) return
+    catalogs.value = data
     for (const b of draft.value.days.flatMap(bookingsFor)) {
       const id = b.place_id
       if (id?.startsWith('booking:') && !outsidePlaces.value[id]) {
         outsidePlaces.value[id] = await request('reservation-location?place_id=' + encodeURIComponent(id))
       }
     }
-    if (current === sequence) catalogs.value = data
   } catch (e) {
-    if (current === sequence) error.value = e.message
+    if (current === sequence) {
+      error.value = e.message
+      if (!catalog.value && draft.value.origin_id?.startsWith('google:')) {
+        step.value = 0
+        if (!mapsKey) useBuiltInStart.value = false
+      }
+    }
   } finally {
     if (current === sequence) loading.value = false
   }
@@ -155,6 +177,13 @@ function addBooking(event) {
     start_minute: start, end_minute: Math.min(1439, start + duration) }])
   draft.value.excluded = draft.value.excluded.filter(key => key !== id)
 }
+function useCatalogVenue(booking, id) {
+  if (!id) return
+  const { cost_cents, ...details } = booking
+  setBookings(choices.value, bookings.value.map(b => b === booking ? { ...details, place_id: id } : b))
+  draft.value.excluded = draft.value.excluded.filter(key => key !== id)
+  error.value = ''
+}
 function removeBooking(booking) {
   setBookings(choices.value, bookings.value.filter(b => b !== booking))
 }
@@ -181,6 +210,17 @@ function bookingEnd(booking, data) {
   if (booking.end_minute !== undefined) return booking.end_minute
   return booking.start_minute + (data.places.find(p => p.id === booking.place_id)?.minutes ?? 60)
 }
+function bookingHoursMessage(b, data) {
+  if (!b.place_id || b.start_minute == null) return ''
+  const end = bookingEnd(b, data)
+  if (end <= b.start_minute) return ''
+  const f = draft.value
+  if (b.start_minute < f.start_minute)
+    return `This reservation starts at ${clock(b.start_minute)}. Your trip day starts at ${clock(f.start_minute)}.`
+  if (end > f.end_minute)
+    return `This reservation ends at ${clock(end)}, ${end - f.end_minute} min after your day ends at ${clock(f.end_minute)}.`
+  return ''
+}
 function select(id) {
   selected.value = id
   document.getElementById('place-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -199,6 +239,13 @@ async function next() {
     if (invalid) {
       selectDay(i)
       error.value = !invalid.place_id ? 'Choose your reservation venue.' : 'Reservation end time must be after its start time.'
+      return
+    }
+    const outsideHours = bookingsFor(day).find(b => bookingHoursMessage(b, catalogs.value[i]))
+    if (outsideHours) {
+      selectDay(i)
+      await nextTick()
+      document.getElementById('hours-' + outsideHours.place_id)?.focus()
       return
     }
     if (closed) {
@@ -240,16 +287,21 @@ async function next() {
       <fieldset :disabled="busy" v-if="step === 0">
         <h2>Plan your trip</h2>
         <p class="sub">Set your daily hours, total budget and ways to get around.</p>
-        <StartingPlace v-if="mapsKey" :name="draft.origin_id && catalog?.origin.name"
+        <StartingPlace v-if="!useBuiltInStart" :name="draft.origin_id && catalog?.origin.name"
           @select="draft.origin_id = $event"/>
-        <label v-else>Daily starting location
+        <label v-else>Starting point from the NYC list
           <div class="field"><LocateFixed/>
             <select :required="!!catalog" v-model="draft.origin_id">
               <option disabled value="">Choose a starting location</option>
-              <option v-for="p in catalog?.starting_points" :key="p.id" :value="p.id">{{ p.name }} · {{ p.borough ?? 'Manhattan' }}</option>
+              <optgroup v-for="[group, points] in startGroups" :key="group" :label="group">
+                <option v-for="p in points" :key="p.id" :value="p.id">{{ p.name }}</option>
+              </optgroup>
             </select>
           </div>
         </label>
+        <button v-if="mapsKey || !useBuiltInStart" type="button" class="link mt-2" @click="switchStartingMethod">
+          {{ useBuiltInStart ? 'Search for an address with Google' : 'Choose a built-in starting point' }}
+        </button>
         <div class="dates-row grid grid-cols-2 gap-4">
           <label>Start date
             <div class="field"><CalendarDays/><input type="date" v-model="draft.on" max="9999-12-31" required></div>
@@ -323,6 +375,13 @@ async function next() {
           </div>
           <StartingPlace v-if="isOutside(b)" label="Reservation venue"
             :name="outsidePlaces[b.place_id]?.name" @select="selectOutside(b, $event)"/>
+          <label v-if="isOutside(b)">Or choose a catalog venue for this time
+            <div class="field"><select value="" @change="useCatalogVenue(b, $event.target.value)">
+              <option value="">Choose a venue…</option>
+              <option v-for="p in catalog.places" :key="p.id" :value="p.id"
+                :disabled="!p.available || !!taken[p.id] || hasBooking(choices, p.id)">{{ p.name }}</option>
+            </select></div>
+          </label>
           <div class="grid grid-cols-2 gap-3">
             <label>Start time
               <div class="field"><input type="time" required :value="b.start_minute == null ? '' : clock(b.start_minute)"
@@ -332,6 +391,10 @@ async function next() {
               <div class="field"><input type="time" required :value="bookingEnd(b, catalog) == null ? '' : clock(bookingEnd(b, catalog) % 1440)"
                 @change="b.end_minute = $event.target.value === '00:00' ? 1440 : minutes($event.target.value)"></div>
             </label>
+          </div>
+          <div v-if="bookingHoursMessage(b, catalog)" :id="'hours-' + b.place_id" tabindex="-1" class="note">
+            {{ bookingHoursMessage(b, catalog) }}
+            <button type="button" class="link" @click="backTo(0)">Edit daily hours</button>
           </div>
           <label v-if="isOutside(b)">Reservation cost to include in budget (USD)
             <div class="field"><input type="number" min="0" step="0.01" :value="(b.cost_cents ?? 0) / 100"

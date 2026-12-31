@@ -3,9 +3,10 @@ import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { loadGoogleMaps } from './googleMaps'
 const props = defineProps({ catalog: Object, stops: Array, selected: String, must: { type: Array, default: () => [] },
   excluded: { type: Array, default: () => [] } })
-const emit = defineEmits(['select'])
+const emit = defineEmits(['select', 'unavailable'])
 const host = ref()
-const error = ref('')
+let watchdog
+const fail = () => emit('unavailable')
 let map, maps, Marker, bounds, line
 let markers = []
 function clear() {
@@ -42,7 +43,7 @@ function draw() {
   fit()
 }
 async function init() {
-  error.value = ''
+  watchdog = setTimeout(fail, 10000)
   try {
     maps = await loadGoogleMaps()
     const { Map } = await maps.importLibrary('maps')
@@ -50,18 +51,19 @@ async function init() {
     if (!host.value) return
     map = new Map(host.value, { center: { lat: 40.75, lng: -73.98 }, zoom: 12,
       mapId: 'DEMO_MAP_ID', mapTypeControl: false, streetViewControl: false })
+    map.addListener('tilesloaded', () => clearTimeout(watchdog))
     draw()
-  } catch (e) { error.value = e.message }
+  } catch { fail() }
 }
-onMounted(init)
+onMounted(() => { window.addEventListener('tripwise-maps-error', fail); init() })
 watch(() => [props.catalog, props.stops, props.selected, props.must, props.excluded], draw)
-onBeforeUnmount(clear)
+onBeforeUnmount(() => { clearTimeout(watchdog); window.removeEventListener('tripwise-maps-error', fail); clear() })
 </script>
 <template>
   <section class="map-frame" aria-label="New York City map">
     <div class="map" ref="host"></div>
-    <button v-if="error" class="icon fit" type="button" @click="init">{{ error }} Retry</button>
-    <button v-else class="icon fit" type="button" @click="fit" aria-label="Fit all stops">↔</button>
+    <button type="button" class="map-key" @click="fail">Show stop list</button>
+    <button class="icon fit" type="button" @click="fit" aria-label="Fit all stops">↔</button>
   </section>
 </template>
 <style>

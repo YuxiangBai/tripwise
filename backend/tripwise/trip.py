@@ -53,6 +53,7 @@ class PlannedDay:
     spent_cents: int = 0
     resume_minute: int | None = None
     skipped: frozenset[str] = frozenset()
+    route_omissions: tuple[str, ...] = ()
 
     @property
     def scheduled(self) -> set[str]:
@@ -81,6 +82,14 @@ class Trip:
 def _reserve(day: DayRequest, origin: str, places: Mapping[str, Place],
              travel: TravelTable, required: set[str]) -> int | Conflict:
     """Price just the commitments. The evaluator defaults to cheapest feasible transport."""
+    for booking in day.bookings:
+        if booking.start_minute < day.start_minute or booking.end_minute > day.end_minute:
+            def clock(minute):
+                return f"{minute // 60:02d}:{minute % 60:02d}"
+            reason = (f"Reservation {clock(booking.start_minute)}–{clock(booking.end_minute)} is outside "
+                      f"the planning hours {clock(day.start_minute)}–{clock(day.end_minute)}. "
+                      "Adjust the daily hours or the reservation time.")
+            return Conflict(booking.place.name, (reason,))
     if sum(places[key].duration_minutes for key in required) > day.end_minute - day.start_minute:
         if len(required) > 2:
             return Conflict("Required stops", ("The visits alone exceed the time available on this day.",))
