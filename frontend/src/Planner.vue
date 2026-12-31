@@ -447,11 +447,81 @@ async function next() {
         </div>
       </fieldset>
       <fieldset v-else-if="catalog" :disabled="busy">
-        <h2>Choose your stops</h2>
+        <h2>Places for your trip</h2>
 
+        <p class="booking-hint">Star your must-sees once for the whole trip. TripWise picks a day for each one. Use × to skip a place throughout your trip.</p>
+        <label class="field mt-4">
+          <Search/><input type="search" aria-label="Search attractions" placeholder="Search by place, neighborhood or borough"
+            v-model="query" @input="selected = ''" @keydown.enter.prevent>
+        </label>
+        <div class="grid grid-cols-2 gap-3">
+          <label>Borough
+            <div class="field"><select v-model="borough">
+              <option value="">All boroughs</option>
+              <option v-for="b in boroughs" :key="b">{{ b }}</option>
+            </select></div>
+          </label>
+          <label>Category
+            <div class="field"><select v-model="category" class="capitalize">
+              <option value="">All categories</option>
+              <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
+            </select></div>
+          </label>
+        </div>
+        <div class="flex justify-between items-center gap-2">
+          <label><input type="checkbox" v-model="freeOnly"> Free entry only</label>
+          <button type="button" v-if="filtering" class="underline" @click="clearFilters">Clear filters</button>
+        </div>
+        <p v-for="p in hiddenCommitments" :key="p.id" class="note">
+          {{ [starred.includes(p.id) && 'Must-see', bookedDay(p.id) >= 0 && 'Reservation'].filter(Boolean).join(' · ') }} · {{ p.name }}
+          <button type="button" class="underline" @click="revealPlace(p.id)">Show in list</button>
+        </p>
+        <div v-if="starred.length || draft.excluded.length" class="selection-summary">
+          <p v-if="starred.length"><strong>Trip must-sees ({{ starred.length }})</strong>
+            {{ places.filter(p => starred.includes(p.id)).map(p => p.name).join(', ') }}</p>
+          <p v-if="draft.excluded.length"><strong>Skipped this trip ({{ draft.excluded.length }})</strong>
+            {{ places.filter(p => draft.excluded.includes(p.id)).map(p => p.name).join(', ') }}</p>
+        </div>
+        <p class="results-count" aria-live="polite">
+          {{ visible.length }} of {{ places.length }} places · {{ visible.filter(p => p.available).length }} available during your trip
+        </p>
+        <div class="places">
+          <p v-if="!visible.length" class="note">No matching places. Try clearing a filter or changing your search.</p>
+          <div v-for="p in visible" :key="p.id" :id="'place-' + p.id" class="place"
+               :class="{ highlighted: selected === p.id }">
+            <div class="flex gap-2 items-center">
+              <button type="button" class="grow text-left" @click="selected = selected === p.id ? '' : p.id"
+                      :aria-expanded="selected === p.id">
+                <strong :class="{ 'line-through': draft.excluded.includes(p.id) }">{{ p.name }}</strong>
+                <small>{{ p.neighborhood }} · {{ p.borough }}</small>
+                <small v-if="starred.includes(p.id) && dates.length > 1 && bookedDay(p.id) < 0 && pinnedDay(p.id) < 0">Any day · Expand to pin a date</small>
+                <small>{{ availability(p) }} · {{ p.minutes }} min · {{ tripPrices.get(p.id).label }}</small>
+              </button>
+              <button v-if="!p.browse_only || starred.includes(p.id)" type="button" class="icon"
+                :disabled="!p.available && !starred.includes(p.id)"
+                :aria-label="'Must visit ' + p.name" :aria-pressed="starred.includes(p.id)" @click="toggleMust(p.id)"><Star/></button>
+              <button v-if="!p.browse_only" type="button" class="icon"
+                :disabled="bookedDay(p.id) >= 0"
+                :aria-label="'Exclude ' + p.name" :aria-pressed="draft.excluded.includes(p.id)" @click="toggleExcluded(p.id)"><X/></button>
+            </div>
+            <label v-if="starred.includes(p.id) && dates.length > 1 && bookedDay(p.id) < 0 && (selected === p.id || pinnedDay(p.id) >= 0)" class="pin-day">
+              Schedule this visit
+              <select :value="pinnedDay(p.id)" @change="setMustDay(p.id, Number($event.target.value))">
+                <option :value="-1">Any day · TripWise chooses</option>
+                <option v-for="(date, i) in dates" :key="date" :value="i" :disabled="!availableOn(p.id, i)">Day {{ i + 1 }} · {{ date }}</option>
+              </select>
+            </label>
+            <div v-if="selected === p.id" class="place-details">
+              <p v-if="p.browse_only">Browse only · {{ p.browse_only === 'ferry' ? 'Enable Ferry in Trip details to schedule this visit.' : 'Check access before scheduling.' }}</p>
+              <p>{{ p.note }}</p>
+              <a :href="p.source" target="_blank" rel="noopener noreferrer">Visitor information ↗</a> · Reviewed {{ p.checked_on }}
+            </div>
+          </div>
+        </div>
+        <p v-if="filtering" class="note">Filters only change the list you see. Your trip selections still apply.</p>
         <section class="booking-section" aria-labelledby="bookings-heading">
-          <h3 id="bookings-heading">Fixed reservations</h3>
-          <p class="booking-hint">Add each booking to the day it takes place.</p>
+          <h3 id="bookings-heading">Reservations by day</h3>
+          <p class="booking-hint">Choose the date of your booking to add or edit its venue and time.</p>
           <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
         <article v-for="(b, position) in bookings" :key="b.place_id || position" class="reservation-row">
           <header class="booking-header">
@@ -507,76 +577,6 @@ async function next() {
           </div>
         </label>
         </section>
-        <h3 class="trip-places-heading">Places for your trip</h3>
-        <p class="booking-hint">Star your must-sees and TripWise will schedule them. Use × to skip a place for the whole trip.</p>
-        <label class="field mt-4">
-          <Search/><input type="search" aria-label="Search attractions" placeholder="Search by place, neighborhood or borough"
-            v-model="query" @input="selected = ''" @keydown.enter.prevent>
-        </label>
-        <div class="grid grid-cols-2 gap-3">
-          <label>Borough
-            <div class="field"><select v-model="borough">
-              <option value="">All boroughs</option>
-              <option v-for="b in boroughs" :key="b">{{ b }}</option>
-            </select></div>
-          </label>
-          <label>Category
-            <div class="field"><select v-model="category" class="capitalize">
-              <option value="">All categories</option>
-              <option v-for="c in categories" :key="c" :value="c">{{ c }}</option>
-            </select></div>
-          </label>
-        </div>
-        <div class="flex justify-between items-center gap-2">
-          <label><input type="checkbox" v-model="freeOnly"> Free entry only</label>
-          <button type="button" v-if="filtering" class="underline" @click="clearFilters">Clear filters</button>
-        </div>
-        <p v-for="p in hiddenCommitments" :key="p.id" class="note">
-          {{ [starred.includes(p.id) && 'Must-see', bookedDay(p.id) >= 0 && 'Reservation'].filter(Boolean).join(' · ') }} · {{ p.name }}
-          <button type="button" class="underline" @click="revealPlace(p.id)">Show in list</button>
-        </p>
-        <div v-if="starred.length || draft.excluded.length" class="selection-summary">
-          <p v-if="starred.length"><strong>Trip must-sees ({{ starred.length }})</strong>
-            {{ places.filter(p => starred.includes(p.id)).map(p => p.name).join(', ') }}</p>
-          <p v-if="draft.excluded.length"><strong>Skipped this trip ({{ draft.excluded.length }})</strong>
-            {{ places.filter(p => draft.excluded.includes(p.id)).map(p => p.name).join(', ') }}</p>
-        </div>
-        <p class="results-count" aria-live="polite">
-          {{ visible.length }} of {{ places.length }} places · {{ visible.filter(p => p.available).length }} available during your trip
-        </p>
-        <div class="places">
-          <p v-if="!visible.length" class="note">No matching places. Try clearing a filter or changing your search.</p>
-          <div v-for="p in visible" :key="p.id" :id="'place-' + p.id" class="place"
-               :class="{ highlighted: selected === p.id }">
-            <div class="flex gap-2 items-center">
-              <button type="button" class="grow text-left" @click="selected = selected === p.id ? '' : p.id"
-                      :aria-expanded="selected === p.id">
-                <strong :class="{ 'line-through': draft.excluded.includes(p.id) }">{{ p.name }}</strong>
-                <small>{{ p.neighborhood }} · {{ p.borough }}</small>
-                <small>{{ availability(p) }} · {{ p.minutes }} min · {{ tripPrices.get(p.id).label }}</small>
-              </button>
-              <button v-if="!p.browse_only || starred.includes(p.id)" type="button" class="icon"
-                :disabled="!p.available && !starred.includes(p.id)"
-                :aria-label="'Must visit ' + p.name" :aria-pressed="starred.includes(p.id)" @click="toggleMust(p.id)"><Star/></button>
-              <button v-if="!p.browse_only" type="button" class="icon"
-                :disabled="bookedDay(p.id) >= 0"
-                :aria-label="'Exclude ' + p.name" :aria-pressed="draft.excluded.includes(p.id)" @click="toggleExcluded(p.id)"><X/></button>
-            </div>
-            <label v-if="starred.includes(p.id) && dates.length > 1 && bookedDay(p.id) < 0" class="pin-day">
-              Choose a day
-              <select :value="pinnedDay(p.id)" @change="setMustDay(p.id, Number($event.target.value))">
-                <option :value="-1">Let TripWise choose</option>
-                <option v-for="(date, i) in dates" :key="date" :value="i" :disabled="!availableOn(p.id, i)">Day {{ i + 1 }} · {{ date }}</option>
-              </select>
-            </label>
-            <div v-if="selected === p.id" class="place-details">
-              <p v-if="p.browse_only">Browse only · {{ p.browse_only === 'ferry' ? 'Enable Ferry in Trip details to schedule this visit.' : 'Check access before scheduling.' }}</p>
-              <p>{{ p.note }}</p>
-              <a :href="p.source" target="_blank" rel="noopener noreferrer">Visitor information ↗</a> · Reviewed {{ p.checked_on }}
-            </div>
-          </div>
-        </div>
-        <p class="note">Filters apply to browsing. The planner considers places across the catalog. Each day starts with up to 10 candidates, including your commitments. The planner then checks up to four more. Select a place for visitor details.</p>
       </fieldset>
       <p ref="plannerAlert" role="alert" v-if="error">{{ error }}</p>
       <div class="actions flex gap-3">
@@ -593,10 +593,10 @@ async function next() {
 </template>
 
 <style scoped>
-.booking-section { margin: 20px 0 24px; padding-bottom: 20px; border-bottom: 1px solid var(--faint); }
+.booking-section { margin: 24px 0; padding: 20px; border: 1px solid var(--faint); border-radius: 16px; background: #fff; }
 .pin-day { margin-top: 8px; font-size: 13px; }
 .pin-day select { margin-left: 6px; padding: 5px; border: 1px solid var(--faint); border-radius: 6px; background: white; }
-.booking-section h3, .trip-places-heading { font-size: 19px; font-weight: 700; }
+.booking-section h3 { font-size: 19px; font-weight: 700; }
 .booking-hint { margin: 4px 0 12px; color: var(--muted); font-size: 14px; }
 .reservation-row { display: grid; gap: 12px; margin: 12px 0; padding: 16px; border: 1px solid #c9d9d4; border-radius: 14px; background: #fff; }
 .booking-header { display: flex; align-items: flex-start; gap: 10px; line-height: 1.4; }
