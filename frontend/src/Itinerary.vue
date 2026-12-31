@@ -2,10 +2,11 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
-  ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
+  ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle, Printer } from 'lucide-vue-next'
 import { bookingsFor, setBookings, mustSees, useTrip, request, prettyDate, money, admission, clock, minutes, styles } from './trip'
 import { bookingPolicies } from './bookingPolicies'
 import SaveTrip from './SaveTrip.vue'
+import PrintItinerary from './PrintItinerary.vue'
 import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
 
@@ -64,6 +65,9 @@ const lunchText = computed(() => plan.value.lunch && 'Lunch break · ' + plan.va
 function waitMinutes(stop) {
   const [start, end] = plan.value.lunch ?? [0, 0]
   return stop.start_minute - stop.arrival_minute - Math.max(0, Math.min(end, stop.start_minute) - Math.max(start, stop.arrival_minute))
+}
+function printTrip() {
+  window.print()
 }
 function selectDay(i) {
   trip.active.index = i
@@ -196,6 +200,7 @@ function reset() {
       </div>
       <div class="day-actions flex flex-wrap items-center gap-3">
         <SaveTrip/>
+        <button type="button" class="secondary" @click="printTrip"><Printer aria-hidden="true"/> Print / Save PDF</button>
         <button v-if="itinerary.id !== active.original.id" class="link" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
         <button v-if="!finished || plan.skipped.length" class="secondary" @click="openChange('regenerate')" :disabled="loading"><Shuffle/> Regenerate {{ dayName }}</button>
         <button v-if="plan.stops.length" class="primary" @click="openChange('delay')" :disabled="loading"><TimerReset/> Running late?</button>
@@ -381,4 +386,5 @@ function reset() {
       </template>
     </dialog>
   </main>
+  <PrintItinerary v-if="active" :trip="active"/>
 </template>
