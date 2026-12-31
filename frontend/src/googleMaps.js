@@ -3,7 +3,7 @@ let pending
 window.gm_authFailure = () => window.dispatchEvent(new Event('tripwise-maps-error'))
 
 export function loadGoogleMaps() {
-  if (!mapsKey) return Promise.reject(new Error('Configure a Google Maps demo key to load the map.'))
+  if (!mapsKey) return Promise.reject(new Error('Google Maps is unavailable. Choose a location from the TripWise list.'))
   if (window.google?.maps?.importLibrary) return Promise.resolve(window.google.maps)
   if (!pending) {
     pending = new Promise((resolve, reject) => {

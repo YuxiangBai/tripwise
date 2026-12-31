@@ -125,9 +125,9 @@ def replan_after_delay(
     if spent < 0:
         raise ValueError("Spending cannot be negative.")
     if spent > day.budget_cents:
-        return Conflict(location, ("Actual spending exceeds the day budget.",))
+        return Conflict("Spending so far", ("The amount entered is more than this day’s available budget. Check your spending amount or edit the trip budget.",))
     if now > day.end_minute:
-        return Conflict(location, ("The delay extends beyond the day deadline.",))
+        return Conflict("Day finish time", ("With this delay, you would resume after your day ends. Check the delay or extend your trip hours.",))
     if delay_minutes == 0 and spent == planned_spent:
         return Preview(original, original, completed, now, spent, "unchanged")
 

@@ -88,6 +88,46 @@ class ApiTests(unittest.TestCase):
         days[0]["must_visit"] = data.pop("must_visit")
         return data | {"origin_id": "grand-central", "days": days}
 
+    def test_custom_day_settings_survive_save_and_reopen(self):
+        data = self.trip_request(2)
+        data["days"][1].update(start_location="start:bryant", finish_override=1140, lunch_minutes=45)
+        response = self.client.post("/api/trips", json=data)
+        self.assertEqual(response.status_code, 201, response.text)
+        plan = response.json()
+        first, second = plan["days"]
+        self.assertIsNone(first["lunch"])
+        begin, end = second["lunch"]
+        self.assertEqual(end - begin, 45)
+        for stop in second["stops"]:
+            self.assertTrue(stop["end_minute"] <= begin or stop["start_minute"] >= end)
+            self.assertTrue(stop["arrival_minute"] <= begin or stop["arrival_minute"] - stop["travel_minutes"] >= end)
+        key = self.client.post("/api/saved-trips", json={"plan_id": plan["id"], "name": "Two days"}).json()["id"]
+        opened = self.client.get("/api/saved-trips/" + key).json()
+        self.assertEqual(opened["settings"]["end_minute"], 1080)
+        self.assertEqual(opened["settings"]["days"][1]["finish_override"], 1140)
+        self.assertEqual(opened["settings"]["days"][1]["lunch_minutes"], 45)
+        self.assertEqual([c["origin"]["id"] for c in opened["catalogs"]], ["grand-central", "start:bryant"])
+        data.update(start_minute=920)
+        self.assertEqual(self.client.post("/api/trips", json=data).status_code, 409)
+
+    def test_preview_single_stop_keeps_other_visits_and_protects_must_see(self):
+        data = self.trip_request(1)
+        data.update(end_minute=900, allowed_modes=["walk"], ratings={"food":4, "nature":5, "history":4,
+                    "architecture":4, "landmarks":4, "shopping":4, "museums":4})
+        del data["days"][0]["reservation"]
+        plan = self.client.post("/api/trips", json=data).json()
+        stops = [s["place_id"] for s in plan["days"][0]["stops"]]
+        url = f"/api/trips/{plan['id']}/days/1/replacements"
+        self.assertEqual(self.client.get(url, params={"place_id":"bryant"}).status_code, 422)
+        optional = next(i for i, key in reversed(list(enumerate(stops))) if key != "bryant")
+        previews = self.client.get(url, params={"place_id": stops[optional]}).json()
+        self.assertTrue(0 < len(previews) <= 3)
+        for proposal in previews:
+            day = proposal["preview"]["days"][0]
+            ids = [s["place_id"] for s in day["stops"]]
+            self.assertNotIn(ids[optional], stops)
+            self.assertEqual(ids[:optional] + ids[optional+1:], stops[:optional] + stops[optional+1:])
+
     def test_create_trip(self):
         for n in (1, 3, 5):
             response = self.client.post("/api/trips", json=self.trip_request(n))

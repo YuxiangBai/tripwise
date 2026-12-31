@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from tripwise.greedy import required_orders
 from math import ceil
+from functools import cache, partial
 
 from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
@@ -21,6 +22,9 @@ class Commitments:
     must_visit: MustVisits = None
     reservation: tuple[str, int] | None = None
     additional_reservations: tuple[tuple[str, int], ...] = ()
+
+    finish_override: int | None = None
+    lunch_minutes: int = 0
 
     @property
     def bookings(self):
@@ -55,6 +59,8 @@ class PlannedDay:
     skipped: frozenset[str] = frozenset()
     route_omissions: tuple[str, ...] = ()
 
+    origin_override: str | None = None
+
     @property
     def scheduled(self) -> set[str]:
         return {leg.visit.place.key for leg in self.schedule.legs}
@@ -68,6 +74,9 @@ class Trip:
     style: str
     excluded: frozenset[str]
     origin_id: str | None = None
+    flexible_must: tuple[str, ...] = ()
+
+    default_end: int | None = None
 
     @property
     def total_cents(self) -> int:
@@ -92,16 +101,18 @@ def _reserve(day: DayRequest, origin: str, places: Mapping[str, Place],
             return Conflict(booking.place.name, (reason,))
     if sum(places[key].duration_minutes for key in required) > day.end_minute - day.start_minute:
         if len(required) > 2:
-            return Conflict("Required stops", ("The visits alone exceed the time available on this day.",))
+            return Conflict("Required stops", ("Your required visits take longer than this day allows, even before travel. Move a must-see to another day or extend your hours.",))
     for first, second in zip(day.bookings, day.bookings[1:]):
         gap = second.start_minute - first.end_minute
         if gap < 0:
-            return Conflict(second.place.name, (f"Overlaps {first.place.name} by {-gap} minutes.",))
-        modes = [leg.minutes for leg in travel.get((first.place.key, second.place.key), ())
-                 if leg.mode in day.allowed_modes]
+            return Conflict(second.place.name, (f"Overlaps {first.place.name} by {-gap} minutes. Check both booking times or move one reservation to another day.",))
+        options = [leg for leg in travel.get((first.place.key, second.place.key), ()) if leg.mode in day.allowed_modes]
+        if hasattr(travel, "at_departure"):
+            options = [travel.at_departure(first.place.key, second.place.key, first.end_minute, leg) for leg in options]
+        modes = [leg.minutes for leg in options if leg is not None]
         if modes and min(modes) > gap:
             return Conflict(second.place.name, (f"You have {gap} min after {first.place.name}. "
-                                               f"Estimated travel takes at least {min(modes)} min.",))
+                                               f"Estimated travel takes at least {min(modes)} min. Leave more time between bookings or select another travel option.",))
     costs, failures = [], []
     for order in required_orders(day, origin, sorted(required), places, travel):
         route = evaluate_route(day, origin, [places[k] for k in order], travel)
@@ -112,16 +123,116 @@ def _reserve(day: DayRequest, origin: str, places: Mapping[str, Place],
     return min(costs) if costs else failures[0]
 
 
+def reserve_with_lunch(day, duration, origin, places, travel, required):
+    if not duration:
+        return day, _reserve(day, origin, places, travel, required)
+    base_cost = _reserve(day, origin, places, travel, required)
+    if isinstance(base_cost, Conflict):
+        return day, base_cost
+    first = max(day.start_minute, 690)
+    last = min(day.end_minute, 900) - duration
+    slots = sorted(range(first, last + 1), key=lambda t: (abs(t - 750), t))
+    # Try quarter-hour starts first, then exact booking and day boundaries.
+    boundaries = {first, last, *(b.end_minute for b in day.bookings),
+                  *(b.start_minute - duration for b in day.bookings)}
+    for t in slots:
+        if t % 15 and t not in boundaries:
+            continue
+        if any(t < b.end_minute and t + duration > b.start_minute for b in day.bookings):
+            continue
+        candidate = replace(day, lunch=(t, t + duration))
+        cost = _reserve(candidate, origin, places, travel, required)
+        if not isinstance(cost, Conflict):
+            return candidate, cost
+    return day, Conflict("Lunch break", ("No midday break fits with your hours and required visits. "
+                                         "Shorten the break or change this day's settings.",))
+
+
+def _assign_must_sees(on, days, flexible, load, start, end, budget, modes, finish):
+    """Place the most date-constrained visits first; retry other dates on conflicts."""
+    data = [load(on + timedelta(days=i)) for i in range(len(days))]
+    options = {}
+    labels = {}
+    for key in flexible:
+        fixed = [i for i, day in enumerate(days) if key in day.required]
+        options[key] = [i for i, (_, places, _) in enumerate(data)
+                        if key in places and (not fixed or i in fixed)]
+        if not options[key]:
+            return Conflict(key, ("Unavailable on the eligible trip dates. Change the dates or remove this must-see.",))
+        labels[key] = data[options[key][0]][1][key].name
+    keys = sorted(flexible, key=lambda k: (len(options[k]), -data[options[k][0]][1][k].duration_minutes))
+    attempts = 0
+    last_conflict = None
+
+    @cache
+    def required_cost(i, choices):
+        origin, places, travel = data[i]
+        if not choices.required <= places.keys():
+            return Conflict("Day " + str(i + 1), ("A pinned place is unavailable on this date.",))
+        bookings = tuple(Visit(places[k], t) for k, t in choices.bookings)
+        request = DayRequest(start, choices.finish_override or end, budget, modes, choices.must_visit,
+                             reservation=bookings[0] if bookings else None, additional_reservations=bookings[1:])
+        return reserve_with_lunch(request, choices.lunch_minutes, origin, places, travel, choices.required)[1]
+
+    def assign(n, assigned):
+        nonlocal attempts, last_conflict
+        if n == len(keys):
+            result = finish(commitments=assigned)
+            if isinstance(result, Conflict):
+                last_conflict = result
+                return None
+            return replace(result, flexible_must=tuple(flexible))
+        key = keys[n]
+        def rank(i):
+            origin, places, travel = data[i]
+            anchors = assigned[i].required
+            travel_time = min((leg.minutes for anchor in anchors or {origin}
+                               for leg in travel.get((anchor, key), ()) if leg.mode in modes), default=1440)
+            occupied = sum(places[k].duration_minutes for k in anchors if k in places)
+            return travel_time + occupied / 4, i
+        for i in sorted(options[key], key=rank):
+            if attempts >= 512:
+                return None
+            attempts += 1
+            next_days = list(assigned)
+            must = tuple(dict.fromkeys((*must_ids(assigned[i].must_visit), key)))
+            next_days[i] = replace(assigned[i], must_visit=must)
+            cost = required_cost(i, next_days[i])
+            if isinstance(cost, Conflict):
+                last_conflict = cost
+                continue
+            result = assign(n + 1, next_days)
+            if result:
+                return result
+        return None
+
+    result = assign(0, days)
+    if result:
+        return result
+    detail = f" {last_conflict.place_name}: {last_conflict.reasons[0]}" if last_conflict else ""
+    return Conflict("Trip must-sees", ("Could not fit " + ", ".join(labels.values()) +
+                    " into the trip." + detail + " Adjust the days, hours, budget or selections.",))
+
+
 def plan_trip(
     on: date, commitments: Sequence[Commitments], *, start_minute: int, end_minute: int,
     budget_cents: int, ratings: Mapping[str, int], allowed_modes: frozenset[str] = MODES,
     style: str = "balanced", excluded: frozenset[str] = frozenset(), load: Loader = load_midtown,
+    flexible_must: tuple[str, ...] = (),
 ) -> Trip | Conflict:
     """Price every day's commitments first, then plan in chronological order."""
     if not 1 <= len(commitments) <= 5:
         raise ValueError("Choose one to five days.")
     if on > date.max - timedelta(days=len(commitments) - 1):
         raise ValueError("Trip ends outside the supported date range.")
+
+    if flexible_must:
+        load = cache(load)
+        finish = partial(plan_trip, on, start_minute=start_minute, end_minute=end_minute,
+                         budget_cents=budget_cents, ratings=ratings, style=style, allowed_modes=allowed_modes,
+                         excluded=excluded, load=load)
+        return _assign_must_sees(on, commitments, tuple(dict.fromkeys(flexible_must)), load,
+                                 start_minute, end_minute, budget_cents, allowed_modes, finish)
 
     protected = set()
     prepared = []
@@ -139,10 +250,10 @@ def plan_trip(
                 return Conflict(label, (f"{name} is excluded from the trip.",))
         protected.update(choices.required)
         bookings = tuple(Visit(places[key], start) for key, start in choices.bookings)
-        day = DayRequest(start_minute, end_minute, budget_cents, allowed_modes,
+        day = DayRequest(start_minute, choices.finish_override or end_minute, budget_cents, allowed_modes,
                          choices.must_visit, excluded, bookings[0] if bookings else None,
                          additional_reservations=bookings[1:])
-        cost = _reserve(day, origin, places, travel, choices.required)
+        day, cost = reserve_with_lunch(day, choices.lunch_minutes, origin, places, travel, choices.required)
         if isinstance(cost, Conflict):
             return Conflict(f"{label} · {cost.place_name}", cost.reasons)
         prepared.append(_PreparedDay(when, day, origin, places, travel, cost))
@@ -150,7 +261,7 @@ def plan_trip(
     remaining = budget_cents
     reserved = sum(d.reserved_cents for d in prepared)
     if reserved > remaining:
-        return Conflict("Trip budget", (f"Required visits and travel need ${reserved / 100:.2f} in total.",))
+        return Conflict("Trip budget", (f"Required visits and travel need ${reserved / 100:.2f} in total. Raise the trip budget or change a required stop.",))
 
     used = set()
     planned = []
@@ -174,7 +285,7 @@ def plan_trip(
         used.update(current.scheduled)
         remaining -= result.schedule.total_cents
         reserved -= day.reserved_cents
-    return Trip(tuple(planned), budget_cents, ratings, style, excluded)
+    return Trip(tuple(planned), budget_cents, ratings, style, excluded, default_end=end_minute)
 
 
 def _isolate_day(trip: Trip, index: int) -> tuple[PlannedDay, DayRequest]:
@@ -186,6 +297,37 @@ def _isolate_day(trip: Trip, index: int) -> tuple[PlannedDay, DayRequest]:
     blocked = trip.excluded.union(*(d.scheduled for d in others))
     allowance = trip.budget_cents - sum(d.schedule.total_cents for d in others)
     return current, replace(current.request, excluded=blocked, budget_cents=allowance)
+
+
+def replacement_options(trip, index, target, load):
+    current, day = _isolate_day(trip, index)
+    legs = current.schedule.legs
+    position = next((i for i, leg in enumerate(legs) if leg.visit.place.key == target), -1)
+    if position < current.completed or target in must_ids(day.must_visit) or any(
+            b.place.key == target for b in day.bookings):
+        raise ValueError("Choose an upcoming optional stop to replace.")
+    prefix = legs[:position]
+    spent = current.spent_cents + sum(leg.travel.fare_cents + leg.visit.place.admission_cents
+                                      for leg in prefix[current.completed:])
+    now = max(current.resume_minute or day.start_minute,
+              prefix[-1].visit.end_minute if prefix else day.start_minute)
+    remaining = remaining_request(day, prefix, now, spent)
+    origin, places, travel = load(current.on)
+    location = prefix[-1].visit.place.key if prefix else origin
+    suffix = [leg.visit.place for leg in legs[position + 1:]]
+    scoring = Scoring(remaining, trip.ratings, trip.style)
+    options = []
+    for key, place in places.items():
+        if key in current.scheduled | remaining.excluded | current.skipped or not trip.ratings.get(place.category):
+            continue
+        route = evaluate_route(remaining, location, [place, *suffix], travel, penalty=scoring.penalty)
+        if isinstance(route, Conflict):
+            continue
+        schedule = Schedule(prefix + route.legs, spent + route.total_cents)
+        changed = replace(current, schedule=schedule, skipped=current.skipped | {target})
+        candidate = replace(trip, days=trip.days[:index] + (changed,) + trip.days[index + 1:])
+        options.append((scoring.score(route), key, candidate))
+    return [candidate for _, _, candidate in sorted(options, key=lambda item: (-item[0], item[1]))]
 
 
 def preview_regeneration(
@@ -235,8 +377,9 @@ def preview_booking(trip: Trip, index: int, place_id: str, start: int, end: int,
                     *, load: Loader) -> tuple[Trip, Preview] | Conflict:
     """Pin an upcoming stop to the traveler's ticket window on an isolated day."""
     current, day = _isolate_day(trip, index)
-    if any(b.place.key == place_id and (b.start_minute, b.end_minute) == (start, end) for b in day.bookings):
-        return Conflict(place_id, ("This booking already has those times.",))
+    for booking in day.bookings:
+        if booking.place.key == place_id and (booking.start_minute, booking.end_minute) == (start, end):
+            return Conflict(booking.place.name, ("This booking already has those times. Enter a different time or close this window.",))
     history = current.schedule.legs[:current.completed]
     pending = current.schedule.legs[current.completed:]
     target = next((leg.visit for leg in pending if leg.visit.place.key == place_id), None)

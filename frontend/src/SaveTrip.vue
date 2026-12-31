@@ -21,7 +21,12 @@ async function show() {
 }
 
 async function save(copy) {
-  if (!name.value.trim() || saving.value) return
+  if (saving.value) return
+  if (!name.value.trim()) {
+    error.value = 'Enter a name for this trip before saving.'
+    nameField.value.focus()
+    return
+  }
   saving.value = true
   error.value = ''
   try {
@@ -50,8 +55,8 @@ async function save(copy) {
       <p class="note" v-else>Find your itinerary and progress in My trips on this computer.</p>
       <p role="alert" v-if="error">{{ error }}</p>
       <div class="flex gap-3 mt-6">
-        <button v-if="trip.active.saved" type="button" class="secondary grow" @click="save(true)" :disabled="saving || !name.trim()"><Copy/>Save a copy</button>
-        <button class="primary grow" :disabled="saving || !name.trim()">
+        <button v-if="trip.active.saved" type="button" class="secondary grow" @click="save(true)" :disabled="saving"><Copy/>Save a copy</button>
+        <button class="primary grow" :disabled="saving">
           <LoaderCircle v-if="saving" class="animate-spin"/>{{ trip.active.saved ? 'Save changes' : 'Save trip' }}
         </button>
       </div>

@@ -9,6 +9,8 @@ from typing import Protocol
 
 from tripwise.feasibility import TravelTable
 from tripwise.transport import options
+from tripwise.subway import service_ids
+from tripwise.subway_timetable import covered, scheduled_option
 from tripwise.models import Place, TravelOption
 
 CATALOG = Path(__file__).with_name("nyc.json")
@@ -37,6 +39,7 @@ class LocalProvider:
         self.booked_durations = {}
         self.ferry = ferry
         self.data = data
+        self.daily_origins = {}
         self.origin = data["origin"]
         self.starting_points = [self.origin, *data.get("starting_points", [])]
         seen = {p["id"] for p in self.starting_points}
@@ -58,7 +61,8 @@ class LocalProvider:
     def for_day(self, on: date) -> dict:
         weekday = on.weekday()
         rows = []
-        starts_on_island = routing_zone(self.origin) == "Staten Island"
+        origin = self.daily_origins.get(on, self.origin)
+        starts_on_island = routing_zone(origin) == "Staten Island"
         for row in self.data["places"]:
             if self.data.get("routing_version") == 2 and row.get("browse_only") == "ferry":
                 row = dict(row)
@@ -86,10 +90,10 @@ class LocalProvider:
             for row in rows:
                 if row["id"] in durations:
                     row["minutes"] = durations[row["id"]]
-        return {"origin": self.origin, "starting_points": self.starting_points, "places": rows, "checked_on": self.data["checked_on"]}
+        return {"origin": origin, "starting_points": self.starting_points, "places": rows, "checked_on": self.data["checked_on"]}
 
     def load(self, on: date) -> DayData:
-        return _planning_data(self.for_day(on), self.data.get("routing_version") == 2)
+        return _planning_data(self.for_day(on), self.data.get("routing_version") == 2, on)
 
 
 def _minute(clock: str) -> int:
@@ -123,7 +127,25 @@ def load_midtown(on: date) -> DayData:
     return LocalProvider(json.loads(MIDTOWN.read_text(encoding="utf-8"))).load(on)
 
 
-def _planning_data(data: dict, citywide: bool = False) -> DayData:
+class SubwayTravelTable(dict):
+    """Resolve a candidate subway leg at its departure when validating commitments."""
+
+    def __init__(self, table, coordinates, zones, on):
+        super().__init__(table)
+        self.coordinates = coordinates
+        self.zones = zones
+        self.on = on
+
+    def at_departure(self, origin, destination, minute, option):
+        if option.mode != "subway" or option.minutes == 0:
+            return option
+        return scheduled_option(self.coordinates[origin], self.zones[origin],
+                                self.coordinates[destination], self.zones[destination],
+                                self.on, minute, option.fare_cents)
+
+
+def _planning_data(data: dict, citywide: bool = False, on=None) -> DayData:
+    services = service_ids(on) if citywide else ()
     start = data["origin"]
     coordinates = {start["id"]: (start["lat"], start["lon"])}
     zones = {start["id"]: routing_zone(start)}
@@ -139,7 +161,7 @@ def _planning_data(data: dict, citywide: bool = False) -> DayData:
         coordinates[key] = (row["lat"], row["lon"])
 
     travel = {
-        (a, b): (options(coordinates[a], zones[a], coordinates[b], zones[b]) if citywide
+        (a, b): (options(coordinates[a], zones[a], coordinates[b], zones[b], services) if citywide
                  else _options(_distance_km(coordinates[a], coordinates[b])))
         for a, b in permutations(coordinates, 2)
     }
@@ -148,4 +170,6 @@ def _planning_data(data: dict, citywide: bool = False) -> DayData:
         attraction = start["id"].removeprefix("start:")
         if attraction in places:
             travel[start["id"], attraction] = [TravelOption(mode, 0) for mode in ("walk", "subway", "taxi", "ferry")]
+    if citywide and covered(on):
+        travel = SubwayTravelTable(travel, coordinates, zones, on)
     return start["id"], places, travel

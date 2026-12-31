@@ -60,6 +60,20 @@ class TripTests(unittest.TestCase):
         self.assertIn("bryant", trip.days[-1].scheduled)
         self.assertLessEqual(trip.total_cents, 12001)
 
+    def test_flexible_stars_use_open_dates_and_report_infeasible_visits(self):
+        def load(on):
+            places = {"garden": Place("Garden", 50, 0, place_id="garden")}
+            if on != START:
+                places["museum"] = Place("Museum", 50, 0, place_id="museum")
+            return "hotel", places, {(a, b): [TravelOption("walk", 5)]
+                                    for a, b in permutations(["hotel", *places], 2)}
+        params = dict(load=load, ratings={}, end_minute=600, flexible_must=("museum", "garden"))
+        trip = build(Commitments(), Commitments(), **params)
+        self.assertEqual([d.scheduled for d in trip.days], [{"garden"}, {"museum"}])
+        conflict = build(Commitments(), Commitments(), **(params | {"end_minute": 580}))
+        self.assertIsInstance(conflict, Conflict)
+        self.assertIn("Museum", conflict.reasons[0])
+
     def test_dinner_ending_after_day_reports_reservation_hours(self):
         dinner = Place("Steakhouse", 90, 0, place_id="dinner")
         def load(on):

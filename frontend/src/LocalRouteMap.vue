@@ -75,6 +75,6 @@ onBeforeUnmount(() => { observer?.disconnect(); map?.remove() })
   <section class="map-frame" aria-label="New York City map">
     <div class="map" ref="host"></div>
     <button class="icon fit" aria-label="Fit all stops" @click="fit"><Maximize2/></button>
-    <small class="map-key">{{ failed ? 'Some map tiles unavailable · ' : '' }}S · {{ catalog.origin.name }} {{ stops ? ' · Visit order only' : '' }}</small>
+    <small class="map-key">{{ failed ? 'Part of the map couldn’t load. You can still use the place list. · ' : '' }}S · {{ catalog.origin.name }} {{ stops ? ' · Visit order only' : '' }}</small>
   </section>
 </template>

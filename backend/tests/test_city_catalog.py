@@ -201,6 +201,54 @@ class CityApiTests(unittest.TestCase):
                                  "allowed_modes": ["walk"], "days": [{"must_visit": "lighthouse-museum"}]})
         self.assertEqual(reply.status_code, 201, reply.text)
 
+    def test_flexible_stars_pins_and_bookings_round_trip(self):
+        settings = self.settings | {"flexible_must": ["bryant", "moma"], "excluded": ["morgan"],
+                                    "ratings": {}, "days": [{"must_visit": ["met"]},
+                                    {"reservation": {"place_id": "moma", "start_minute": 780}}]}
+        response = self.client.post("/api/trips", json=settings)
+        self.assertEqual(response.status_code, 201, response.text)
+        plan = response.json()
+        ids = [[s["place_id"] for s in day["stops"]] for day in plan["days"]]
+        self.assertIn("met", ids[0])
+        self.assertIn("moma", ids[1])
+        for key in ["bryant", "moma"]:
+            self.assertEqual(sum(day.count(key) for day in ids), 1)
+        self.assertFalse(any("morgan" in day for day in ids))
+        saved = self.client.post("/api/saved-trips", json={"name": "Flexible", "plan_id": plan["id"]}).json()
+        restored = self.client.get("/api/saved-trips/" + saved["id"]).json()["settings"]
+        self.assertEqual(restored["flexible_must"], settings["flexible_must"])
+        self.assertEqual(restored["days"][0]["must_visit"], ["met"])
+        self.assertEqual(restored["days"][1]["must_visit"], [])
+        bad = settings | {"excluded": ["bryant"]}
+        self.assertEqual(self.client.post("/api/trips", json=bad).status_code, 422)
+
+    def test_timetable_catches_and_misses_a_dinner_connection(self):
+        from tripwise.subway import NETWORK
+        def location(key):
+            station = "721" if key == "google:hotel" else "629"
+            name, lat, lon, borough = NETWORK["stations"][station]
+            return dict(id=key, name=name, lat=lat, lon=lon, borough=borough)
+        booking = dict(place_id="booking:google:dinner", start_minute=1044, end_minute=1064)
+        settings = self.settings | dict(on="2027-01-05", origin_id="google:hotel", ratings={},
+                                        allowed_modes=["subway"], start_minute=1030, end_minute=1100,
+                                        days=[{"reservation": booking}])
+        with patch("tripwise.api.resolve_origin", side_effect=location):
+            reply = self.client.post("/api/trips", json=settings)
+            self.assertEqual(reply.status_code, 201, reply.text)
+            trip = reply.json()
+            stop, = trip["days"][0]["stops"]
+            self.assertEqual((stop["travel_source"], stop["arrival_minute"], stop["start_minute"]),
+                             ("mta", 1042, 1044))
+            self.assertIn("Grand Central-42 St", stop["via"])
+            self.assertIn("17:19:30", stop["via"])
+            later = self.client.post("/api/trips", json=settings | {"start_minute": 1032})
+            self.assertEqual(later.status_code, 409)
+            self.assertIn("17:25", later.text)
+            self.assertIn("1 min", later.text)
+            delayed = self.client.post(f"/api/trips/{trip['id']}/days/1/replan",
+                                       json={"completed": 0, "delay_minutes": 2})
+            self.assertEqual(delayed.status_code, 409, delayed.text)
+
     def test_catalog_attraction_start_survives_save_and_reopen(self):
         catalog = self.client.get("/api/places", params={"on": THURSDAY.isoformat()}).json()
         origins = {p["id"] for p in catalog["starting_points"]}
@@ -233,7 +281,7 @@ class CityApiTests(unittest.TestCase):
                 reply = self.client.post(path + action, json=body)
                 self.assertEqual(reply.status_code, 200, reply.text)
                 stops = reply.json()["preview"]["days"][0]["stops"]
-                self.assertTrue(all(s["travel_source"] == "local" for s in stops))
+                self.assertTrue(all(s["travel_source"] in {"local", "mta"} for s in stops))
                 self.assertIn("bryant", [s["place_id"] for s in stops])
             google.post.assert_called_once()
 

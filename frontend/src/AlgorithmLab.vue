@@ -97,7 +97,7 @@ watch([scenario, style, limit], run, { immediate: true })
               </li>
             </ol>
           </details>
-          <p v-else-if="row.status === 'timed_out'" class="note">No complete route found in time.</p>
+          <p v-else-if="row.status === 'timed_out'" class="note">The search ran out of time before finding a complete route. Choose a longer search limit and run it again.</p>
         </article>
       </div>
 

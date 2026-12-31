@@ -33,7 +33,7 @@ function mayLeave() {
 function startNew() {
   if (!mayLeave()) return
   trip.$reset()
-  router.push('/')
+  router.push('/plan')
 }
 async function open(row) {
   if (busy.value || !mayLeave()) return
@@ -76,12 +76,12 @@ async function remove() {
       <button class="primary" :disabled="busy || trip.busy" @click="startNew"><Plus/>New trip</button>
     </div>
     <p v-if="loading" role="status" class="note">Loading saved trips…</p>
-    <p v-if="error" role="alert">{{ error }} <button class="link" @click="error = ''; load()">Retry</button></p>
+    <p v-if="error" role="alert">{{ error }} <button class="link" @click="error = ''; load()">Refresh trip list</button></p>
     <section v-if="!loading && !error && !rows.length" class="empty-library">
       <Bookmark/>
       <h2>No saved trips yet</h2>
       <p>Choose Save trip on your itinerary to keep your route, reservations and progress here.</p>
-      <RouterLink class="secondary" :to="trip.active ? trip.itineraryPath : '/'">
+      <RouterLink class="secondary" :to="trip.active ? trip.itineraryPath : '/plan'">
         {{ trip.active ? 'View itinerary' : 'Plan a trip' }}<ArrowRight/>
       </RouterLink>
     </section>
@@ -109,7 +109,9 @@ async function remove() {
       <button class="icon close" aria-label="Close" :disabled="busy" @click="confirmDelete.close()"><X/></button>
       <h2 id="delete-title">Delete trip?</h2>
       <p class="sub">This permanently removes “{{ target?.name }}” and its saved progress from My trips.</p>
-      <p role="alert" v-if="deleteError">{{ deleteError }}</p>
+      <p role="alert" v-if="deleteError">{{ deleteError }}
+        <button type="button" class="link" @click="confirmDelete.close(); error = ''; load()">Refresh My trips</button>
+      </p>
       <div class="flex gap-3 mt-5">
         <button class="secondary grow" :disabled="busy" @click="confirmDelete.close()">Cancel</button>
         <button class="primary danger grow" :disabled="busy" @click="remove">Delete trip</button>

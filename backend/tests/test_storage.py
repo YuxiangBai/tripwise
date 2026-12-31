@@ -2,7 +2,6 @@
 
 import json
 import unittest
-from collections import OrderedDict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -21,8 +20,6 @@ class SavedTripTests(unittest.TestCase):
         self.path = Path(directory.name) / "test.sqlite3"
         self.store = TripStore(self.path, MIDTOWN)
         self.enterContext(patch("tripwise.api.get_store", side_effect=lambda: self.store))
-        self.cache = OrderedDict()
-        self.enterContext(patch("tripwise.api._snapshots", self.cache))
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
         self.settings = dict(
@@ -47,6 +44,16 @@ class SavedTripTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
+    def test_working_preview_survives_restart_without_creating_a_named_trip(self):
+        path = f"/api/trips/{self.plan['id']}/days/1/replan"
+        updated = self.client.post(path, json={"completed": 1, "delay_minutes": 5}).json()["preview"]
+        self.store = TripStore(self.path, MIDTOWN)
+        self.assertEqual(self.client.get("/api/saved-trips").json(), [])
+        catalogs = self.client.get(f"/api/trips/{updated['id']}/catalogs").json()
+        self.assertEqual(len(catalogs), len(updated["days"]))
+        saved = self.save("Recovered trip", updated)
+        self.assertEqual(self.open(saved)["plan"]["days"], updated["days"])
+
     def test_restart_preserves_progress_skips_reservations_and_costs(self):
         delay = dict(completed=1, delay_minutes=45, spent_cents=750)
         a = self.client.post(f"/api/trips/{self.plan['id']}/days/1/replan", json=delay).json()["preview"]
@@ -55,7 +62,6 @@ class SavedTripTests(unittest.TestCase):
         first = self.save("  Winter's trip 🚇  ", b, 2)
         second = self.save("Original", self.plan)
         self.assertEqual(first["name"], "Winter's trip 🚇")
-        self.cache.clear()
         self.store = TripStore(self.path, MIDTOWN)
         self.assertEqual(self.client.get("/api/saved-trips").json(), [second, first])
         with patch("tripwise.api.plan_trip", side_effect=AssertionError("Reopening must never plan")), \

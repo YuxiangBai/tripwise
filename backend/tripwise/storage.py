@@ -45,6 +45,11 @@ class TripStore:
                     id INTEGER PRIMARY KEY,
                     payload TEXT NOT NULL UNIQUE
                 );
+                CREATE TABLE IF NOT EXISTS working_plans (
+                    id TEXT PRIMARY KEY,
+                    catalog_id INTEGER NOT NULL REFERENCES catalogs(id),
+                    snapshot TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS saved_trips (
                     id TEXT PRIMARY KEY,
                     name TEXT NOT NULL,
@@ -85,6 +90,21 @@ class TripStore:
         with self.connection() as db:
             row = db.execute("SELECT payload FROM catalogs WHERE id = ?", (catalog_id,)).fetchone()
         return LocalProvider(json.loads(row["payload"]), ferry)
+
+    def remember_plan(self, trip: Trip, catalog_id: int) -> str:
+        key = uuid4().hex
+        with self.connection() as db:
+            db.execute("INSERT INTO working_plans VALUES (?, ?, ?)", (key, catalog_id, TRIP_JSON.dump_json(trip)))
+            db.execute("""DELETE FROM working_plans WHERE rowid <=
+                          (SELECT rowid FROM working_plans ORDER BY rowid DESC LIMIT 1 OFFSET 128)""")
+        return key
+
+    def lookup_plan(self, key: str):
+        with self.connection() as db:
+            row = db.execute("SELECT snapshot, catalog_id FROM working_plans WHERE id = ?", (key,)).fetchone()
+        if row:
+            return TRIP_JSON.validate_json(row["snapshot"]), row["catalog_id"]
+        return None
 
     def list_trips(self) -> list[SavedTrip]:
         with self.connection() as db:

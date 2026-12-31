@@ -6,16 +6,19 @@ import '@fontsource-variable/fraunces'
 import 'leaflet/dist/leaflet.css'
 import './style.css'
 import App from './App.vue'
+import Home from './Home.vue'
 import Planner from './Planner.vue'
 import Itinerary from './Itinerary.vue'
 import AlgorithmLab from './AlgorithmLab.vue'
 import MyTrips from './MyTrips.vue'
 import { useTrip } from './trip'
+import { enableRecovery, restoreCatalogs } from './recovery'
 
 const router = createRouter({
   history: createWebHashHistory(),
   routes: [
-    { path: '/', component: Planner },
+    { path: '/', name: 'home', component: Home },
+    { path: '/plan', name: 'planner', component: Planner },
     { path: '/itinerary/:savedId?', name: 'itinerary', component: Itinerary },
     { path: '/lab', component: AlgorithmLab },
     { path: '/my-trips', component: MyTrips },
@@ -24,6 +27,7 @@ const router = createRouter({
   scrollBehavior: () => ({ top: 0 })
 })
 const pinia = createPinia()
+enableRecovery(useTrip(pinia))
 router.beforeEach(async to => {
   if (to.name !== 'itinerary') return
   const trip = useTrip(pinia)
@@ -37,7 +41,8 @@ router.beforeEach(async to => {
       return '/my-trips'
     }
   }
-  if (!trip.active) return '/'
+  if (!trip.active) return '/plan'
   if (!id && trip.active.saved) return trip.itineraryPath
+  await restoreCatalogs(trip.active)
 })
 createApp(App).use(pinia).use(router).mount('#app')

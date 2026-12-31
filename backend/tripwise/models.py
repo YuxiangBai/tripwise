@@ -79,6 +79,8 @@ class DayRequest:
     stop_limit: int | None = None
     additional_reservations: tuple[Visit, ...] = ()
 
+    lunch: tuple[int, int] | None = None
+
     @property
     def bookings(self) -> tuple[Visit, ...]:
         fixed = (self.reservation,) if self.reservation else ()

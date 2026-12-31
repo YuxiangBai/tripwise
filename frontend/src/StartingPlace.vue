@@ -21,16 +21,16 @@ async function search() {
     })
     input.setAttribute('aria-label', 'Search for an NYC hotel, address or landmark')
     input.addEventListener('gmp-select', e => emit('select', 'google:' + e.placePrediction.placeId))
-    input.addEventListener('gmp-error', () => { error.value = 'Google address search is unavailable. Check the key or quota and retry.' })
+    input.addEventListener('gmp-error', unavailable)
     host.value.replaceChildren(input)
-  } catch (e) { error.value = e.message }
+  } catch { unavailable() }
 }
 async function changeLocation() {
   emit('select', '')
   await nextTick()
   host.value?.firstElementChild?.focus()
 }
-function unavailable() { error.value = 'Google address search is unavailable. Choose a built-in location or retry.' }
+function unavailable() { error.value = 'Address search is unavailable. Choose a place from the TripWise list or try searching again.' }
 onMounted(() => { window.addEventListener('tripwise-maps-error', unavailable); search() })
 onBeforeUnmount(() => window.removeEventListener('tripwise-maps-error', unavailable))
 </script>

@@ -17,6 +17,7 @@ const index = computed(() => active.value.index)
 const plan = computed(() => itinerary.value.days[index.value])
 const placeInfo = computed(() => new Map(active.value.catalogs[index.value].places.map(p => [p.id, p])))
 const choices = computed(() => active.value.settings.days[index.value])
+const isMust = id => mustSees(choices.value).includes(id) || active.value.settings.flexible_must?.includes(id)
 const isBooked = id => bookingsFor(choices.value).some(b => b.place_id === id)
 const multi = computed(() => itinerary.value.days.length > 1)
 const dates = computed(() => itinerary.value.days.map(d => d.on))
@@ -44,7 +45,7 @@ const finished = computed(() => plan.value.completed > 0 && plan.value.completed
 const optionalStops = computed(() => {
   const day = plan.value
   const upcoming = day.stops.slice(day.completed)
-    .filter(s => !mustSees(choices.value).includes(s.place_id) && !isBooked(s.place_id))
+    .filter(s => !isMust(s.place_id) && !isBooked(s.place_id))
     .map(s => ({ id: s.place_id, name: s.name }))
   const skipped = active.value.catalogs[index.value].places.filter(p => day.skipped.includes(p.id))
   return [...upcoming, ...skipped]
@@ -55,8 +56,15 @@ const spending = ref('')
 const reply = ref(null)
 const problem = ref('')
 const loading = ref(false)
+const travelLabel = source => ({ google: 'Google Routes', mta: 'MTA timetable' })[source] ?? 'TripWise estimate'
 const icons = { walk: Footprints, subway: TrainFront, taxi: CarFront, ferry: Ship }
 const revised = computed(() => reply.value?.preview.days[index.value])
+const lunchIndex = computed(() => plan.value.lunch ? plan.value.stops.findIndex(s => s.start_minute >= plan.value.lunch[1]) : -1)
+const lunchText = computed(() => plan.value.lunch && 'Lunch break · ' + plan.value.lunch.map(clock).join(' – '))
+function waitMinutes(stop) {
+  const [start, end] = plan.value.lunch ?? [0, 0]
+  return stop.start_minute - stop.arrival_minute - Math.max(0, Math.min(end, stop.start_minute) - Math.max(start, stop.arrival_minute))
+}
 function selectDay(i) {
   trip.active.index = i
   selected.value = ''
@@ -88,12 +96,30 @@ const updates = computed(() => {
 onMounted(() => {
   mobileLayout.addEventListener('change', syncMapLayout)
   syncMapLayout()
-  if (!active.value) router.replace('/')
+  if (!active.value) router.replace('/plan')
 })
 onBeforeUnmount(() => mobileLayout.removeEventListener('change', syncMapLayout))
 function select(id) {
   selected.value = id
   document.getElementById('stop-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+const alternatives = ref([])
+const swapStop = ref(null)
+const swapPosition = ref(0)
+async function openReplacement(stop) {
+  swapStop.value = stop
+  swapPosition.value = plan.value.stops.indexOf(stop)
+  alternatives.value = []
+  openChange('replace')
+  loading.value = true
+  try {
+    alternatives.value = await request('trips/' + itinerary.value.id + '/days/' + (index.value + 1) +
+      '/replacements?place_id=' + encodeURIComponent(stop.place_id))
+  } catch (e) { problem.value = e.message }
+  finally { loading.value = false }
+}
+function replacementName(option) {
+  return option.preview.days[index.value]?.stops[swapPosition.value]?.name
 }
 function openBooking(stop) {
   bookingStop.value = stop
@@ -181,9 +207,13 @@ function reset() {
       <div><small>Upcoming costs</small><strong>{{ money(itinerary.pending_cents) }}</strong></div>
       <div><small>Unallocated</small><strong>{{ money(itinerary.remaining_cents) }}</strong></div>
     </div>
-    <p v-if="active.catalogs[index].locations_unavailable" class="note" role="status">
+    <p v-if="active.catalogs[index].working_copy_only" class="note" role="status">
+      Showing your browser copy. If the planner is offline, reconnect and refresh.
+      If the working plan has expired, edit your trip to generate a new itinerary.
+    </p>
+    <p v-else-if="active.catalogs[index].locations_unavailable" class="note" role="status">
       Showing your saved itinerary. To recalculate while Google location lookup is unavailable,
-      <RouterLink to="/" class="link">edit the trip</RouterLink> and choose built-in locations.
+      <RouterLink to="/plan" class="link">edit the trip</RouterLink> and choose built-in locations.
     </p>
     <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
     <div class="metrics flex flex-wrap">
@@ -194,8 +224,9 @@ function reset() {
     </div>
     <section v-if="!plan.stops.length" class="timeline">
       <strong>Free time</strong>
-      <p class="note">{{ plan.skipped.length ? 'Regenerate this day to reconsider skipped stops.' : 'No visits fit this day’s hours, budget and preferences without repeating a stop.' }}</p>
+      <p class="note">{{ plan.skipped.length ? 'Regenerate this day to reconsider skipped stops.' : 'No new stops fit this day. Edit your trip to allow more time, raise the budget, or choose another interest.' }}</p>
     </section>
+    <p v-if="!plan.stops.length && plan.lunch" class="lunch-row">{{ lunchText }}</p>
     <button v-if="plan.stops.length" class="switch secondary" @click="toggleMap">
       <List v-if="showMap"/><MapIcon v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
     </button>
@@ -207,12 +238,14 @@ function reset() {
         </div>
         <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id">
           <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
+          <p v-if="i === lunchIndex && s.arrival_minute >= plan.lunch[1]" class="lunch-row">{{ lunchText }}</p>
           <div class="transfer flex items-center gap-2">
-            <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }} · {{ s.travel_source === 'google' ? 'Google Routes' : 'TripWise estimate' }}
+            <component :is="icons[s.mode]"/> {{ s.travel_minutes }} min {{ s.mode }} · {{ travelLabel(s.travel_source) }}
             <span v-if="s.via">· {{ s.via }}</span>
             <span v-if="s.fare_cents">· {{ money(s.fare_cents) }}</span>
-            <span v-if="s.arrival_minute < s.start_minute">· Wait {{ s.start_minute - s.arrival_minute }} min</span>
+            <span v-if="waitMinutes(s) > 0">· Wait {{ waitMinutes(s) }} min</span>
           </div>
+          <p v-if="i === lunchIndex && s.arrival_minute < plan.lunch[1]" class="lunch-row">{{ lunchText }}</p>
           <div class="stop flex items-center gap-2" :class="{ highlighted: selected === s.place_id }">
             <button class="grow flex items-center gap-3 text-left" @click="selected = s.place_id">
               <span class="num">{{ i+1 }}</span>
@@ -220,11 +253,13 @@ function reset() {
                 <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ admission(placeInfo.get(s.place_id) ?? s) }}</small>
                 <strong>{{ s.name }}</strong>
                 <small v-if="['liberty-ellis', 'staten-island-ferry'].includes(s.place_id)">Round trip · ferry and return time included</small>
-                <small v-if="mustSees(choices).includes(s.place_id)" class="tag"><Star/> Must-see</small>
+                <small v-if="isMust(s.place_id)" class="tag"><Star/> Must-see</small>
                 <small v-if="isBooked(s.place_id)">Estimated arrival {{ clock(s.arrival_minute) }} · {{ s.start_minute - s.arrival_minute }} min before booking</small>
                 <small v-if="isBooked(s.place_id)" class="tag"><LockKeyhole/> Reservation added · {{ clock(s.start_minute) }}</small>
               </div>
             </button>
+            <button v-if="i >= plan.completed && !isMust(s.place_id) && !isBooked(s.place_id)" type="button"
+              class="link" :disabled="loading" @click="openReplacement(s)">Replace stop</button>
             <button v-if="isBooked(s.place_id) && i >= plan.completed" type="button" class="link" @click="openBooking(s)">Edit booking</button>
             <CircleCheck v-if="i < plan.completed" class="done" aria-label="Completed"/>
             <button v-else class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
@@ -242,14 +277,25 @@ function reset() {
             <small v-if="bookingPolicies[s.place_id].detail">{{ bookingPolicies[s.place_id].detail }}</small>
           </div>
         </article>
-        <p v-if="plan.route_omissions?.length" class="note">Removed after checking travel times: {{ plan.route_omissions.join(', ') }}.</p>
+        <p v-if="plan.lunch && lunchIndex < 0" class="lunch-row">{{ lunchText }}</p>
+        <p v-if="plan.route_omissions?.length" class="note">After checking travel times, these stops no longer fit your day: {{ plan.route_omissions.join(', ') }}.</p>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Check water crossings, transit connections and ticket availability. Food and shopping are extra.</p>
       </section>
       <RouteMap v-if="mapRequested" :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
     </div>
     <dialog ref="dialog" aria-label="Adjust itinerary" @cancel="loading && $event.preventDefault()">
       <button class="icon close" aria-label="Close" :disabled="loading" @click="dialog.close()"><X/></button>
-      <form v-if="!reply" @submit.prevent="preview">
+      <section v-if="mode === 'replace' && !reply">
+        <h2>Replace this stop</h2><p class="sub">{{ swapStop.name }}</p>
+        <p v-if="loading" role="status">Checking alternatives…</p>
+        <p v-else-if="problem" role="alert">{{ problem }}</p>
+        <p v-else-if="!alternatives.length">No replacement fits around your other stops. Try replacing a different stop or editing this day’s hours.</p>
+        <button v-for="option in alternatives" :key="option.preview.id" class="secondary w-full mb-2"
+          @click="reply = option"><span>{{ replacementName(option) }} · Preview<br>
+            <small>Day total {{ money(option.preview.days[index].total_cents) }} · {{ option.preview.days[index].travel_minutes }} min travel</small>
+          </span></button>
+      </section>
+      <form v-else-if="!reply" @submit.prevent="preview">
         <template v-if="booking">
           <h2>{{ isBooked(bookingStop.place_id) ? 'Edit booking time' : 'Add booking time' }}</h2>
           <p class="sub">{{ bookingStop.name }} · {{ prettyDate(plan.on) }}</p>
@@ -305,6 +351,7 @@ function reset() {
       <template v-else>
         <h2>{{ regenerating ? 'Proposed ' + dayName : 'Proposed changes' }}</h2>
         <p v-if="booking" class="sub">{{ bookingStop.name }} · {{ bookingStart }}–{{ bookingEnd }}</p>
+        <p v-else-if="mode === 'replace'" class="sub">{{ swapStop.name }} → {{ replacementName(reply) }}</p>
         <p v-else-if="regenerating" class="sub">{{ prettyDate(plan.on) }} · {{ completed }} completed</p>
         <p v-else class="sub">Resume at {{ clock(reply.resume_minute) }} · {{ completed }} completed</p>
         <div v-if="regenerating || booking" class="new-route">
@@ -318,7 +365,7 @@ function reset() {
         <div v-for="fixed in bookingsFor(revised)" :key="fixed.place_id" class="note">
           <template v-for="stop in revised.stops.slice(completed).filter(s => s.place_id === fixed.place_id)" :key="stop.place_id">
             {{ stop.name }} · estimated arrival {{ clock(stop.arrival_minute) }} · booking {{ clock(stop.start_minute) }}
-            ({{ stop.travel_source === 'google' ? 'Google Routes' : 'TripWise estimate' }})
+            ({{ travelLabel(stop.travel_source) }})
           </template>
         </div>
         <div class="updates">

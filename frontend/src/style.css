@@ -98,7 +98,7 @@ button[aria-pressed=true] { color: var(--teal); border-color: #4f9a8b; backgroun
 .dim { opacity: .6; }
 .icon[aria-pressed=true] svg { fill: #fde4a0; color: #705311; }
 .highlighted { background: #def2e9; border-radius: 10px; }
-[role=alert] { color: #993510; padding: 12px 14px; border-radius: 9px; background: #fff1e5; font-size: 14px; margin-top: 16px; }
+[role=alert] { white-space: pre-line; overflow-wrap: anywhere; color: #993510; padding: 12px 14px; border-radius: 9px; background: #fff1e5; font-size: 14px; margin-top: 16px; }
 dialog { position: fixed; inset: 0; margin: auto; padding: 34px; width: min(480px,94vw); color: var(--ink); border-radius: 20px; max-height: 90dvh; }
 dialog::backdrop { background: #071f23a8; }
 dialog h2 { font-size: 31px; margin-right: 28px; }
@@ -288,3 +288,8 @@ dialog .close { position: absolute; right: 16px; top: 15px; }
 .booking-status.recommended { color: #28574e; background: #eaf4ef; }
 .booking-guidance a { color: var(--teal); text-decoration: underline; font-size: 13px; }
 .booking-guidance small { flex-basis: 100%; }
+
+.day-settings { border-block: 1px solid #ccd9d3; padding-block: .8rem; }
+.day-settings summary { cursor: pointer; font-weight: 650; }
+.day-settings[open] > * + * { margin-top: .8rem; }
+.lunch-row { margin: .5rem 0; padding: .65rem 1rem; background: #edf5ef; border-radius: .5rem; font-weight: 600; }

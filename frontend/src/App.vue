@@ -8,6 +8,10 @@ const trip = useTrip()
 const router = useRouter()
 const route = useRoute()
 const help = ref()
+function startFresh() {
+  if (!window.confirm('Start a new trip and discard this working draft?')) return
+  trip.$reset()
+}
 async function demo() {
   if (await trip.generate(true)) router.push('/itinerary')
 }
@@ -26,27 +30,32 @@ async function demo() {
         </RouterLink>
         <RouterLink class="link library-link" to="/my-trips"><Bookmark/>My trips</RouterLink>
         <template v-if="route.name !== 'itinerary'">
-          <RouterLink v-if="trip.active" :to="trip.itineraryPath" class="secondary"><Route/> My itinerary</RouterLink>
-          <button v-else-if="route.path === '/'" class="secondary" :disabled="trip.busy" @click="demo">
+          <RouterLink v-if="trip.active" :to="trip.itineraryPath" class="secondary"><Route/> {{ trip.recovered ? 'Resume itinerary' : 'My itinerary' }}</RouterLink>
+          <button v-else-if="route.name === 'planner'" class="secondary" :disabled="trip.busy" @click="demo">
             Try sample trip <LoaderCircle v-if="trip.busy" class="animate-spin"/><ArrowUpRight v-else/>
           </button>
         </template>
-        <RouterLink v-else to="/" class="secondary">Edit trip <ArrowUpRight/></RouterLink>
+        <RouterLink v-else to="/plan" class="secondary">Edit trip <ArrowUpRight/></RouterLink>
       </div>
     </nav>
   </header>
+  <div v-if="trip.recovered && route.name === 'planner'" class="shell flex items-center gap-3 py-2">
+    <span role="status">Your working trip was restored.</span>
+    <button type="button" class="link" @click="startFresh">Start new trip</button>
+  </div>
+  <p v-if="trip.recoveryError" class="shell note" role="status">{{ trip.recoveryError }}</p>
   <RouterView :key="route.path"/>
   <dialog ref="help" aria-label="How it works">
     <button class="icon close" aria-label="Close" @click="help.close()"><X/></button>
     <h2>How it works</h2>
     <ol class="help-list">
       <li>Choose one to five days, daily hours and one trip budget. Choose where each day starts.</li>
-      <li>Rate your interests and choose a pace. Choose multiple must-sees and fixed reservations per day.</li>
+      <li>Rate your interests and choose a pace. Star trip-wide must-sees, pin a day if needed, and add timed reservations.</li>
       <li>TripWise reserves money for upcoming commitments, avoids repeat visits and carries unused funds forward.</li>
       <li>Choose Regenerate to try a different route or skip optional stops on one day. Preview the changes before applying them.</li>
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>
       <li>Use Save trip to name your plan. Find it in My trips and save again after making changes.</li>
     </ol>
-    <p class="note">The NYC catalog includes browse-only places. The sample uses nine Midtown stops. Hours and travel times are estimates. Routes do not account for every water crossing or subway connection. Some dates may have free time. Saved trips stay on this computer. Refreshing discards unsaved edits. Check venue hours before traveling.</p>
+    <p class="note">The NYC catalog includes browse-only places. The sample uses nine Midtown stops. Hours and travel times are estimates. Routes do not account for every water crossing or subway connection. Some dates may have free time. Saved trips stay on this computer. This browser keeps your current draft and applied itinerary changes. Check venue hours before traveling.</p>
   </dialog>
 </template>

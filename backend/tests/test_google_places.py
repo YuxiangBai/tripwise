@@ -43,6 +43,16 @@ class GoogleOriginTests(unittest.TestCase):
                     resolve_origin("google:another")
                 get.assert_called_once()
 
+    def test_unreadable_location_suggests_the_local_list(self):
+        with patch.dict(os.environ, TRIPWISE_GOOGLE_MAPS_KEY="test"), patch("tripwise.google_places.httpx.get") as get:
+            for payload in [None, {}, {"addressComponents": None}, {"addressComponents": [], "location": {}}]:
+                with self.subTest(payload=payload):
+                    get.return_value.json.return_value = payload
+                    with self.assertRaises(HTTPException) as error:
+                        resolve_origin("google:incomplete")
+                    self.assertEqual(error.exception.status_code, 503)
+                    self.assertIn("TripWise list", error.exception.detail)
+
     def test_resolves_selected_place_and_rejects_neighboring_county(self):
         place = {
             "addressComponents": [

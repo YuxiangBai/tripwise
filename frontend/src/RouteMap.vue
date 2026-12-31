@@ -11,7 +11,7 @@ const needsGoogle = computed(() => props.catalog.origin.id.startsWith('google:')
 
 <template>
   <section v-if="catalog.locations_unavailable || (needsGoogle && failed)" class="map-frame p-5" aria-label="Trip locations">
-    <p role="status">Showing the stop list.</p>
+    <p role="status">The map is unavailable. You can still see your locations below.</p>
     <p class="label mt-2">Start · {{ catalog.origin.name }}</p>
     <ol class="mt-2 overflow-auto" style="max-height: 50vh">
       <li v-for="p in (stops ?? catalog.places)" :key="p.place_id ?? p.id">{{ p.name }}</li>

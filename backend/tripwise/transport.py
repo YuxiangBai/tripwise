@@ -1,9 +1,10 @@
-"""Offline citywide travel estimates over selected bridges and subway corridors."""
+"""Offline citywide travel estimates over selected bridges and the MTA subway network."""
 from functools import lru_cache
 from heapq import heappop, heappush
 from math import ceil, cos, hypot, radians
 
 from tripwise.models import TravelOption
+from tripwise.subway import subway_option
 
 
 def km(a, b):
@@ -50,41 +51,7 @@ def land(a, za, b, zb, driving=False):
     return float("inf"), ""
 
 
-# Ordered stations and approximate cumulative ride minutes. Only direct rides
-# with nearby stations on the same land areas are offered.
-LINES = {
-    "7": [
-        ("34 St–Hudson Yards","Manhattan",40.754,-74.002,0),
-        ("Times Sq","Manhattan",40.7555,-73.987,4),
-        ("5 Av","Manhattan",40.7538,-73.9819,6),
-        ("Grand Central","Manhattan",40.7528,-73.976,8),
-        ("Vernon Blvd","Queens",40.7426,-73.9536,13),
-        ("Court Sq","Queens",40.747,-73.945,17),
-        ("111 St","Queens",40.7517,-73.8553,37),
-        ("Mets–Willets Point","Queens",40.7546,-73.8456,40),
-        ("Flushing–Main St","Queens",40.7596,-73.83,43)],
-    "4": [
-        ("161 St–Yankee Stadium","Bronx",40.8279,-73.9257,0),
-        ("86 St","Manhattan",40.7795,-73.9556,14),
-        ("59 St","Manhattan",40.7625,-73.9679,19),
-        ("Grand Central","Manhattan",40.7528,-73.976,23),
-        ("14 St–Union Sq","Manhattan",40.7347,-73.99,29),
-        ("Brooklyn Bridge–City Hall","Manhattan",40.713,-74.004,36),
-        ("Wall St","Manhattan",40.7076,-74.0119,40),
-        ("Bowling Green","Manhattan",40.7048,-74.014,42),
-        ("Borough Hall","Brooklyn",40.693,-73.99,47),
-        ("Atlantic Av","Brooklyn",40.684,-73.977,53)],
-}
-
-
-@lru_cache(maxsize=2048)
-def stations(point, zone, line):
-    return [(name, ceil(km(point,(lat,lon))*1.3*12), ride)
-            for name, area, lat, lon, ride in LINES[line]
-            if area == zone and km(point,(lat,lon))*1.3 <= 1.5]
-
-
-def options(a, za, b, zb):
+def options(a, za, b, zb, services):
     if za != zb and "Staten Island" in (za, zb):
         if za == "Staten Island":
             a, za, b, zb = b, zb, a, za
@@ -97,16 +64,7 @@ def options(a, za, b, zb):
     road, via = land(a,za,b,zb,True)
     if road >= .5:
         choices.append(TravelOption("taxi",5+ceil(road*4),700+round(road*250),via=via))
-    best = None
-    for line in LINES:
-        for start, access, t in stations(a,za,line):
-            for end, egress, u in stations(b,zb,line):
-                if t == u:
-                    continue
-                candidate = (access+egress+6+abs(t-u), access+egress, f"{line} train · {start} → {end}")
-                if best is None or candidate < best:
-                    best = candidate
-    if best:
-        minutes, walking, via = best
-        choices.append(TravelOption("subway",minutes,300,walking,via))
+    subway = subway_option(a, za, b, zb, services)
+    if subway:
+        choices.append(subway)
     return choices

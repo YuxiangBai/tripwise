@@ -1,3 +1,5 @@
+import { request } from './request'
+export { request }
 import { defineStore } from 'pinia'
 
 export const bookingsFor = day => day?.reservations ?? (day?.reservation ? [day.reservation] : [])
@@ -32,6 +34,12 @@ export const styles = {
 export const prettyDate = date => new Date(date + 'T12:00:00').toLocaleDateString('en-US',
   { weekday: 'short', month: 'long', day: 'numeric', year: 'numeric' })
 
+function today() {
+  const now = new Date()
+  return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'),
+    String(now.getDate()).padStart(2, '0')].join('-')
+}
+
 function sample() {
   return {
     origin_id: 'grand-central', on: '2027-01-14', start_minute: 540, end_minute: 1080, budget_cents: 12000,
@@ -53,28 +61,13 @@ export function tripDates({ on, days }) {
   })
 }
 
-export const loadPlaces = (dates, catalog = 'nyc', ferry = false, originId = '') =>
-  Promise.all(dates.map(on => request('places?on=' + on + '&catalog=' + catalog + '&ferry=' + ferry +
-    (originId ? '&origin_id=' + encodeURIComponent(originId) : ''))))
-
-export async function request(path, body, method = body === undefined ? 'GET' : 'POST') {
-  const response = await fetch('/api/' + path, {
-    method, headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body)
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) {
-    const error = data.detail
-    if (error?.reasons) throw new Error(error.place + ' — ' + error.reasons[0])
-    if (Array.isArray(error)) throw new Error(error[0].msg.replace('Value error, ', ''))
-    throw new Error(error || 'Could not reach the planner. Check that FastAPI is running.')
-  }
-  return data
-}
+export const loadPlaces = (dates, catalog = 'nyc', ferry = false, originId = '', days = []) =>
+  Promise.all(dates.map((on, i) => request('places?on=' + on + '&catalog=' + catalog + '&ferry=' + ferry +
+    ((days[i]?.start_location || originId) ? '&origin_id=' + encodeURIComponent(days[i]?.start_location || originId) : ''))))
 
 export const useTrip = defineStore('trip', {
   state: () => ({
-    step: 0, draft: { ...sample(), origin_id: '', days: [{ reservation: null, must_visit: [] }] },
+    step: 0, draftDay: 0, recovered: false, recoveryError: '', draft: { ...sample(), on: today(), origin_id: '', days: [{ reservation: null, must_visit: [] }] },
     active: null, busy: false, error: ''
   }),
   getters: {
@@ -88,6 +81,7 @@ export const useTrip = defineStore('trip', {
       this.active = { plan, original: plan, settings, catalogs, saved,
         index: saved.selected_day - 1, savedPlanId: plan.id }
       this.draft = JSON.parse(JSON.stringify(settings))
+      this.draftDay = 0
       this.step = 0
       this.error = ''
     },
@@ -109,11 +103,12 @@ export const useTrip = defineStore('trip', {
       try {
         const settings = demo ? sample() : JSON.parse(JSON.stringify(this.draft))
         const catalog = demo ? 'midtown' : 'nyc'
-        const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"), settings.origin_id)
+        const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"), settings.origin_id, settings.days)
         const plan = await request('trips', { ...settings, catalog })
         const saved = demo ? null : this.active?.saved
         this.active = { plan, original: plan, settings, catalogs: places, index: 0, saved }
         this.draft = JSON.parse(JSON.stringify(settings))
+        this.draftDay = 0
         this.step = 0
         return true
       } catch (e) {

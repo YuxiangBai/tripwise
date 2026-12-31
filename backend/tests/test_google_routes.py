@@ -1,13 +1,13 @@
 import unittest
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date
 from unittest.mock import Mock, patch
 
 import httpx
 
 from tripwise import google_quota
 from tripwise.feasibility import Conflict, evaluate_route
-from tripwise.google_routes import NYC, RouteChecks, check_day
+from tripwise.google_routes import RouteChecks, check_day
 from tripwise.models import DayRequest, Place, TravelOption, Visit
 from tripwise.trip import PlannedDay
 
@@ -77,12 +77,9 @@ class BookingRouteTests(unittest.TestCase):
                 self.assertFalse(google_quota.paused("places", "test"))
         self.assertEqual(self.client.post.call_count, 2)
 
-    def test_subway_includes_wait_and_walk_after_last_train(self):
-        depart = datetime(2030, 1, 3, 10, tzinfo=NYC)
-        walk = {"travelMode": "WALK", "staticDuration": "120s"}
-        subway = {"travelMode": "TRANSIT", "transitDetails": {
-            "transitLine": {"vehicle": {"type": "SUBWAY"}},
-            "stopDetails": {"arrivalTime": (depart + timedelta(minutes=25)).isoformat()}}}
-        route = {"duration": "1200s", "legs": [{"steps": [walk, subway, walk]}]}
-        option = RouteChecks.parse(route, TravelOption("subway", 15, 300), depart)
-        self.assertEqual((option.minutes, option.access_walk_minutes, option.fare_cents), (27, 4, 300))
+    def test_subway_checks_with_a_key_stay_local(self):
+        a = dict(id="vernon", lat=40.742626, lon=-73.953581, borough="Queens")
+        b = dict(id="lex", lat=40.762526, lon=-73.967967, borough="Manhattan")
+        ride = self.checks.estimate(a, b, date(2027, 1, 5), 1030, TravelOption("subway", 16, 300))
+        self.assertEqual(ride.source, "mta")
+        self.client.post.assert_not_called()

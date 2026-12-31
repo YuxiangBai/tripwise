@@ -1,5 +1,6 @@
 """Request-scoped Google travel estimates for the selected legs before a booking."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, time, timedelta
 from math import ceil, isfinite
@@ -7,10 +8,12 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from tripwise import google_quota
+from tripwise.catalog import routing_zone
+from tripwise.subway_timetable import covered, scheduled_option
 
 import httpx
 
-from tripwise.feasibility import Conflict, Schedule, extend_schedule
+from tripwise.feasibility import Conflict, Schedule, extend_schedule, travel_departure
 from tripwise.models import must_ids
 from tripwise.replan import remaining_request
 
@@ -45,7 +48,13 @@ class RouteChecks:
         mode = option.mode
         if origin["id"] == "start:" + destination["id"]:
             return option
-        if mode not in {"walk", "taxi", "subway"}:
+        if mode == "subway":
+            if not covered(on):
+                return option
+            return scheduled_option((origin["lat"], origin["lon"]), routing_zone(origin),
+                                    (destination["lat"], destination["lon"]), routing_zone(destination),
+                                    on, minute, option.fare_cents)
+        if not self.key or mode not in {"walk", "taxi"}:
             return option
         depart = datetime.combine(on, time(), NYC) + timedelta(minutes=minute)
         if mode == "taxi":
@@ -57,20 +66,12 @@ class RouteChecks:
         if self.remaining <= 0 or timeout <= 0 or google_quota.paused("routes", self.key):
             return option
         body = {"origin": waypoint(origin), "destination": waypoint(destination),
-                "travelMode": {"walk": "WALK", "taxi": "DRIVE", "subway": "TRANSIT"}[mode]}
+                "travelMode": {"walk": "WALK", "taxi": "DRIVE"}[mode]}
         fields = "routes.duration"
         if mode == "taxi":
             if depart < datetime.now(UTC):
                 return option
             body.update(departureTime=depart.isoformat(), routingPreference="TRAFFIC_AWARE")
-        if mode == "subway":
-            offset = depart - datetime.now(UTC)
-            if not timedelta(days=-7) <= offset <= timedelta(days=100):
-                return option
-            body.update(departureTime=depart.isoformat(), transitPreferences={"allowedTravelModes": ["SUBWAY"]})
-            fields += (",routes.legs.steps.travelMode,routes.legs.steps.staticDuration,"
-                       "routes.legs.steps.transitDetails.transitLine.vehicle.type,"
-                       "routes.legs.steps.transitDetails.stopDetails.arrivalTime")
         self.remaining -= 1
         try:
             response = self.client.post(ROUTES_URL, json=body, headers={
@@ -82,7 +83,7 @@ class RouteChecks:
             if not isinstance(payload, dict):
                 raise ValueError("Invalid route response")
             routes = payload.get("routes", [])
-            checked = self.parse(routes[0], option, depart) if routes else None
+            checked = self.parse(routes[0], option) if routes else None
         except (httpx.HTTPError, ValueError, TypeError, KeyError, IndexError, OverflowError):
             # A failed lookup isn't a zero-minute trip. Continue with labeled local estimates.
             self.remaining = 0
@@ -91,34 +92,13 @@ class RouteChecks:
         return checked
 
     @staticmethod
-    def parse(route, option, depart):
+    def parse(route, option):
         duration = seconds(route["duration"])
-        walking = 0
         via = ""
-        if option.mode == "subway":
-            tail_walk = 0
-            last_arrival = None
-            for leg in route["legs"]:
-                for step in leg["steps"]:
-                    if step["travelMode"] == "WALK":
-                        walk = seconds(step.get("staticDuration", "0s"))
-                        walking += walk
-                        tail_walk += walk
-                    elif step["travelMode"] == "TRANSIT":
-                        transit = step["transitDetails"]
-                        if transit["transitLine"]["vehicle"]["type"] != "SUBWAY":
-                            return None
-                        last_arrival = datetime.fromisoformat(transit["stopDetails"]["arrivalTime"])
-                        tail_walk = 0
-                    else:
-                        return None
-            if last_arrival is None:
-                return None
-            duration = max(duration, (last_arrival - depart).total_seconds() + tail_walk)
         if option.mode == "taxi":
             duration += 300
             via = "Includes 5 min estimated pickup"
-        return replace(option, minutes=ceil(duration / 60), access_walk_minutes=ceil(walking / 60),
+        return replace(option, minutes=ceil(duration / 60), access_walk_minutes=0,
                        via=via, source="google")
 
 
@@ -144,22 +124,33 @@ def check_day(day, budget, provider, checks):
         optional_since_booking = []
         last_booking = max(i for i, place in enumerate(order) if place.key in fixed)
         for index, place in enumerate(order):
-            departure = schedule.finish_minute(request)
+            ready = schedule.finish_minute(request)
             modes = sorted(table.get((last, place.key), ()),
                            key=lambda leg: (leg.mode != preferred[place.key], leg.minutes))
             reasons = []
             for leg in modes:
                 if leg.mode not in request.allowed_modes:
                     continue
+                departure = travel_departure(request, ready, leg.minutes)
                 if index <= last_booking:
-                    leg = checks.estimate(points[last], points[place.key], day.on, departure, leg)
+                    mode = leg.mode
+                    base = leg
+                    leg = checks.estimate(points[last], points[place.key], day.on, departure, base)
+                    if leg and travel_departure(request, departure, leg.minutes) != departure:
+                        departure = request.lunch[1]
+                        leg = checks.estimate(points[last], points[place.key], day.on, departure, base)
                 if leg is None:
-                    reasons.append("Google Routes returned no route for the selected mode.")
+                    reasons.append("No scheduled subway connection reaches this stop in time. Allow another travel option or change the time." if mode == "subway"
+                                   else "No route was found for this way of traveling. Choose another travel option or starting point.")
                     continue
-                result = extend_schedule(request, schedule, leg, place)
+                result = extend_schedule(request, schedule, leg, place, departure)
                 if isinstance(result, Schedule):
                     schedule = result
                     break
+                if leg.source == "mta":
+                    reasons.append(f"Leaving at {departure // 60:02d}:{departure % 60:02d}, the scheduled subway journey "
+                                   f"reaches {place.name} at {(departure + leg.minutes) // 60:02d}:{(departure + leg.minutes) % 60:02d}. {result}")
+                    continue
                 source = "Google Routes" if leg.source == "google" else "TripWise"
                 reasons.append(f"{source} estimates {leg.minutes} min by {leg.mode}. {result}")
             else:
@@ -168,7 +159,7 @@ def check_day(day, budget, provider, checks):
                 elif optional_since_booking:
                     drop = optional_since_booking[-1]
                 else:
-                    return Conflict(place.name, tuple(reasons) or ("No allowed travel mode reaches this stop.",))
+                    return Conflict(place.name, tuple(reasons) or ("Your selected travel options can’t reach this stop. Choose another way to get there.",))
                 removed.append(order.pop(drop).name)
                 break
             if place.key in fixed:
@@ -181,19 +172,27 @@ def check_day(day, budget, provider, checks):
                            route_omissions=tuple(removed))
 
 
-def check_bookings(trip, indices, provider, key):
-    if not key or provider.data.get("routing_version") != 2:
+@contextmanager
+def route_checks(key):
+    with httpx.Client() as client:
+        yield RouteChecks(key, client)
+
+
+def check_bookings(trip, indices, provider, key, *, checks=None):
+    if provider.data.get("routing_version") != 2:
         return trip
-    indices = [i for i in indices if trip.days[i].request.bookings]
+    indices = [i for i in indices if trip.days[i].request.bookings and
+               (key or any(leg.travel.mode == "subway" for leg in trip.days[i].schedule.legs[trip.days[i].completed:]))]
     if not indices:
         return trip
+    if checks is None:
+        with route_checks(key) as checks:
+            return check_bookings(trip, indices, provider, key, checks=checks)
     days = list(trip.days)
-    with httpx.Client() as client:
-        checks = RouteChecks(key, client)
-        for i in indices:
-            budget = trip.budget_cents - sum(d.schedule.total_cents for j, d in enumerate(days) if j != i)
-            day = check_day(days[i], budget, provider, checks)
-            if isinstance(day, Conflict):
-                return Conflict(f"Day {i + 1} · {day.place_name}", day.reasons)
-            days[i] = day
+    for i in indices:
+        budget = trip.budget_cents - sum(d.schedule.total_cents for j, d in enumerate(days) if j != i)
+        day = check_day(days[i], budget, provider, checks)
+        if isinstance(day, Conflict):
+            return Conflict(f"Day {i + 1} · {day.place_name}", day.reasons)
+        days[i] = day
     return replace(trip, days=tuple(days))
