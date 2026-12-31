@@ -281,3 +281,10 @@ dialog .close { position: absolute; right: 16px; top: 15px; }
 
 .selection-summary { display: grid; gap: 6px; padding: 12px 14px; background: #edf6f1; border-radius: 10px; font-size: 14px; }
 .selection-summary strong { display: block; }
+
+.booking-guidance { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; margin: 0 10px 12px 50px; }
+.booking-status { padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 650; }
+.booking-status.required { color: #7a3816; background: #fff0dc; }
+.booking-status.recommended { color: #28574e; background: #eaf4ef; }
+.booking-guidance a { color: var(--teal); text-decoration: underline; font-size: 13px; }
+.booking-guidance small { flex-basis: 100%; }

@@ -522,7 +522,7 @@
       "price_kind": "standard",
       "hours_kind": "regular",
       "checked_on": "2026-12-30",
-      "note": "Timed tickets recommended. Visitors must be at least ten."
+      "note": "Standard admission requires an advance timed ticket. Visitors must be at least ten."
     },
     {
       "id": "lincoln-center",
@@ -867,7 +867,7 @@
       "price_kind": "standard",
       "hours_kind": "regular",
       "checked_on": "2026-12-30",
-      "note": "Advance timed ticket required. Select Tuesday openings excluded.",
+      "note": "Timed entry. Advance purchase recommended. Select Tuesday openings excluded.",
       "ticket_source": "https://www.911memorial.org/visit/visit-museum-1"
     },
     {

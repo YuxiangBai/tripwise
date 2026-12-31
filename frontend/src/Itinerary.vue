@@ -4,6 +4,7 @@ import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
 import { mustSees, useTrip, request, prettyDate, money, admission, clock, styles } from './trip'
+import { bookingPolicies } from './bookingPolicies'
 import SaveTrip from './SaveTrip.vue'
 import DayTabs from './DayTabs.vue'
 import RouteMap from './RouteMap.vue'
@@ -172,12 +173,21 @@ function reset() {
                 <strong>{{ s.name }}</strong>
                 <small v-if="['liberty-ellis', 'staten-island-ferry'].includes(s.place_id)">Round trip · ferry and return time included</small>
                 <small v-if="mustSees(choices).includes(s.place_id)" class="tag"><Star/> Must-see</small>
-                <small v-if="s.place_id === choices.reservation?.place_id" class="tag"><LockKeyhole/> Reservation</small>
+                <small v-if="s.place_id === choices.reservation?.place_id" class="tag"><LockKeyhole/> Reservation added · {{ clock(s.start_minute) }}</small>
               </div>
             </button>
             <CircleCheck v-if="i < plan.completed" class="done" aria-label="Completed"/>
             <button v-else class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
               :disabled="loading" @click="openChange(false, i+1)"><TimerReset/></button>
+          </div>
+          <div v-if="bookingPolicies[s.place_id] && s.place_id !== choices.reservation?.place_id && i >= plan.completed"
+               class="booking-guidance">
+            <span class="booking-status" :class="bookingPolicies[s.place_id].status">
+              Booking {{ bookingPolicies[s.place_id].status }}
+            </span>
+            <a :href="bookingPolicies[s.place_id].tickets" target="_blank" rel="noopener noreferrer"
+               :aria-label="'Official tickets for ' + s.name">Official tickets ↗</a>
+            <small v-if="bookingPolicies[s.place_id].detail">{{ bookingPolicies[s.place_id].detail }}</small>
           </div>
         </article>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Check water crossings, transit connections and ticket availability. Food and shopping are extra.</p>
