@@ -6,6 +6,8 @@ from math import ceil, isfinite
 from time import monotonic
 from zoneinfo import ZoneInfo
 
+from tripwise import google_quota
+
 import httpx
 
 from tripwise.feasibility import Conflict, Schedule, extend_schedule
@@ -52,7 +54,7 @@ class RouteChecks:
         if key in self.cache:
             return self.cache[key]
         timeout = min(3, self.deadline - monotonic())
-        if self.remaining <= 0 or timeout <= 0:
+        if self.remaining <= 0 or timeout <= 0 or google_quota.paused("routes", self.key):
             return option
         body = {"origin": waypoint(origin), "destination": waypoint(destination),
                 "travelMode": {"walk": "WALK", "taxi": "DRIVE", "subway": "TRANSIT"}[mode]}
@@ -73,6 +75,8 @@ class RouteChecks:
         try:
             response = self.client.post(ROUTES_URL, json=body, headers={
                 "X-Goog-Api-Key": self.key, "X-Goog-FieldMask": fields}, timeout=timeout)
+            if response.status_code == 429:
+                google_quota.pause("routes", self.key, response.headers.get("Retry-After"))
             response.raise_for_status()
             payload = response.json()
             if not isinstance(payload, dict):

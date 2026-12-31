@@ -3,8 +3,11 @@
 import os
 import re
 from collections import OrderedDict
+from concurrent.futures import Future
 from threading import Lock
 from time import monotonic
+
+from tripwise import google_quota
 
 import httpx
 from fastapi import HTTPException
@@ -16,6 +19,7 @@ COUNTIES = {"New York County": "Manhattan", "Kings County": "Brooklyn",
 # Briefly reuse a verified selection across catalog loads, generation and previews.
 _recent = OrderedDict()
 _lock = Lock()
+_pending = {}
 
 
 def resolve_origin(origin_id: str) -> dict:
@@ -31,6 +35,32 @@ def resolve_origin(origin_id: str) -> dict:
         if hit and hit[0] > monotonic():
             return hit[1].copy()
         _recent.pop(cache_key, None)
+        pending = _pending.get(cache_key)
+        owner = pending is None
+        if owner:
+            pending = _pending[cache_key] = Future()
+
+    if not owner:
+        return pending.result().copy()
+    try:
+        location = _lookup(place_id, key, origin_id)
+        with _lock:
+            _recent[cache_key] = (monotonic() + 900, location)
+            if len(_recent) > 256:
+                _recent.popitem(last=False)
+        pending.set_result(location)
+        return location.copy()
+    except BaseException as exc:
+        pending.set_exception(exc)
+        raise
+    finally:
+        with _lock:
+            del _pending[cache_key]
+
+
+def _lookup(place_id, key, origin_id):
+    if google_quota.paused("places", key):
+        raise HTTPException(503, "Google address search is temporarily paused. Choose a built-in location or retry later.")
     try:
         response = httpx.get(f"https://places.googleapis.com/v1/places/{place_id}",
                              params={"languageCode": "en"},
@@ -39,6 +69,8 @@ def resolve_origin(origin_id: str) -> dict:
                              timeout=5)
         response.raise_for_status()
     except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 429:
+            google_quota.pause("places", key, exc.response.headers.get("Retry-After"))
         if exc.response.status_code == 404:
             raise HTTPException(422, "This location is unavailable. Choose another location.") from exc
         raise HTTPException(503, "Google location lookup is unavailable. Check the key or quota and retry.") from exc
@@ -54,10 +86,5 @@ def resolve_origin(origin_id: str) -> dict:
             or borough not in COUNTIES.values() or lat is None or lon is None
             or not (40.49 <= lat <= 40.92 and -74.26 <= lon <= -73.70)):
         raise HTTPException(422, "Choose a location within the five boroughs of New York City.")
-    location = {"id": origin_id, "borough": borough, "lat": lat, "lon": lon,
+    return {"id": origin_id, "borough": borough, "lat": lat, "lon": lon,
             "name": place.get("displayName", {}).get("text") or place.get("formattedAddress") or "Selected location"}
-    with _lock:
-        _recent[cache_key] = (monotonic() + 900, location)
-        if len(_recent) > 256:
-            _recent.popitem(last=False)
-    return location.copy()

@@ -235,7 +235,7 @@ class CityApiTests(unittest.TestCase):
                 stops = reply.json()["preview"]["days"][0]["stops"]
                 self.assertTrue(all(s["travel_source"] == "local" for s in stops))
                 self.assertIn("bryant", [s["place_id"] for s in stops])
-            self.assertEqual(google.post.call_count, 4)
+            google.post.assert_called_once()
 
     def test_saved_custom_locations_open_during_outage_and_recover(self):
         location = {"id": "google:test", "borough": "Manhattan", "lat": 40.752, "lon": -73.978, "name": "Hotel"}

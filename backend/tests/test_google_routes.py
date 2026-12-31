@@ -1,10 +1,11 @@
 import unittest
 from dataclasses import replace
 from datetime import date, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 
+from tripwise import google_quota
 from tripwise.feasibility import Conflict, evaluate_route
 from tripwise.google_routes import NYC, RouteChecks, check_day
 from tripwise.models import DayRequest, Place, TravelOption, Visit
@@ -13,6 +14,7 @@ from tripwise.trip import PlannedDay
 
 class BookingRouteTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.dict("tripwise.google_quota._paused_until", clear=True))
         self.optional = Place("Cafe", 20, 0)
         self.booked = Place("Museum", 20, 0)
         walk = TravelOption("walk", 5)
@@ -59,6 +61,21 @@ class BookingRouteTests(unittest.TestCase):
         result = check_day(self.day, 1000, self.provider, self.checks)
         self.assertEqual(result, self.day)
         self.client.post.assert_called_once()
+
+    def test_routes_resume_after_retry_after_and_leave_places_available(self):
+        origin, destination = dict(id="A", lat=40, lon=-74), dict(id="B", lat=41, lon=-74)
+        option = TravelOption("walk", 15)
+        request = httpx.Request("POST", "https://example.org")
+        self.client.post.side_effect = [
+            httpx.Response(429, request=request, headers={"Retry-After": "60"}),
+            httpx.Response(200, request=request, json={"routes": [{"duration": "600s"}]})]
+        with patch("tripwise.google_quota.monotonic") as clock:
+            for second, source in [(100, "local"), (159, "local"), (160, "google")]:
+                clock.return_value = second
+                checks = RouteChecks("test", self.client)
+                self.assertEqual(checks.estimate(origin, destination, self.day.on, 600, option).source, source)
+                self.assertFalse(google_quota.paused("places", "test"))
+        self.assertEqual(self.client.post.call_count, 2)
 
     def test_subway_includes_wait_and_walk_after_last_train(self):
         depart = datetime(2030, 1, 3, 10, tzinfo=NYC)

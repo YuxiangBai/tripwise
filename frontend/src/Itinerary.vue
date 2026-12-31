@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle } from 'lucide-vue-next'
@@ -22,6 +22,15 @@ const multi = computed(() => itinerary.value.days.length > 1)
 const dates = computed(() => itinerary.value.days.map(d => d.on))
 const selected = ref('')
 const showMap = ref(false)
+const mobileLayout = window.matchMedia('(max-width: 850px)')
+const mapRequested = ref(!mobileLayout.matches)
+function syncMapLayout() {
+  if (!mobileLayout.matches) mapRequested.value = true
+}
+function toggleMap() {
+  mapRequested.value = true
+  showMap.value = !showMap.value
+}
 const dialog = ref()
 const mode = ref('delay')
 const regenerating = computed(() => mode.value === 'regenerate')
@@ -77,8 +86,11 @@ const updates = computed(() => {
   return changes
 })
 onMounted(() => {
+  mobileLayout.addEventListener('change', syncMapLayout)
+  syncMapLayout()
   if (!active.value) router.replace('/')
 })
+onBeforeUnmount(() => mobileLayout.removeEventListener('change', syncMapLayout))
 function select(id) {
   selected.value = id
   document.getElementById('stop-' + id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -184,7 +196,7 @@ function reset() {
       <strong>Free time</strong>
       <p class="note">{{ plan.skipped.length ? 'Regenerate this day to reconsider skipped stops.' : 'No visits fit this day’s hours, budget and preferences without repeating a stop.' }}</p>
     </section>
-    <button v-if="plan.stops.length" class="switch secondary" @click="showMap = !showMap">
+    <button v-if="plan.stops.length" class="switch secondary" @click="toggleMap">
       <List v-if="showMap"/><MapIcon v-else/> {{ showMap ? 'Show timeline' : 'Show map' }}
     </button>
     <div v-if="plan.stops.length" class="route-body" :class="{ mapping: showMap }">
@@ -233,7 +245,7 @@ function reset() {
         <p v-if="plan.route_omissions?.length" class="note">Removed after checking travel times: {{ plan.route_omissions.join(', ') }}.</p>
         <p class="note mt-5">Travel times, fares and admission costs are estimates. Check water crossings, transit connections and ticket availability. Food and shopping are extra.</p>
       </section>
-      <RouteMap :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
+      <RouteMap v-if="mapRequested" :catalog="active.catalogs[index]" :stops="plan.stops" :selected="selected" @select="select"/>
     </div>
     <dialog ref="dialog" aria-label="Adjust itinerary" @cancel="loading && $event.preventDefault()">
       <button class="icon close" aria-label="Close" :disabled="loading" @click="dialog.close()"><X/></button>

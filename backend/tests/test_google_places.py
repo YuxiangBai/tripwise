@@ -1,6 +1,8 @@
 import os
 import unittest
 from unittest.mock import patch
+from concurrent.futures import Future, ThreadPoolExecutor
+from threading import Barrier
 
 import httpx
 from fastapi import HTTPException
@@ -9,6 +11,27 @@ from tripwise.google_places import resolve_origin
 
 
 class GoogleOriginTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict("tripwise.google_quota._paused_until", clear=True))
+
+    def test_five_days_share_one_hotel_lookup(self):
+        # Keep the upstream lookup outstanding until the other four days join it.
+        joined = Barrier(5)
+        class PendingLookup(Future):
+            def result(self):
+                joined.wait(timeout=3)
+                return super().result(timeout=3)
+        hotel = {"id": "google:shared", "name": "Hotel"}
+        def lookup_hotel(*_):
+            joined.wait(timeout=3)
+            return hotel
+        with patch.dict(os.environ, TRIPWISE_GOOGLE_MAPS_KEY="demo"), patch.dict("tripwise.google_places._recent", clear=True):
+            with patch("tripwise.google_places.Future", PendingLookup), patch("tripwise.google_places._lookup", side_effect=lookup_hotel) as lookup:
+                with ThreadPoolExecutor(5) as pool:
+                    results = list(pool.map(resolve_origin, ["google:shared"] * 5))
+                self.assertEqual(results, [hotel] * 5)
+                lookup.assert_called_once()
+
     def test_expired_location_during_quota_error_requires_a_new_selection(self):
         with patch.dict(os.environ, TRIPWISE_GOOGLE_MAPS_KEY="demo"), patch("tripwise.google_places.httpx.get") as get:
             get.return_value = httpx.Response(429, request=httpx.Request("GET", "https://example.org"))
@@ -16,7 +39,9 @@ class GoogleOriginTests(unittest.TestCase):
                 with self.assertRaises(HTTPException) as err:
                     resolve_origin("google:expired")
                 self.assertEqual(err.exception.status_code, 503)
-
+                with self.assertRaises(HTTPException):
+                    resolve_origin("google:another")
+                get.assert_called_once()
 
     def test_resolves_selected_place_and_rejects_neighboring_county(self):
         place = {
