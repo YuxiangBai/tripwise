@@ -60,8 +60,9 @@ def _check_stops(day: DayRequest, stops: Sequence[Place]) -> Conflict | None:
     for key in must_ids(day.must_visit):
         if key not in seen:
             return Conflict(key, ("Missing required visit.",))
-    if day.reservation and day.reservation.place not in stops:
-        return Conflict(day.reservation.place.name, ("Missing reservation.",))
+    for booking in day.bookings:
+        if booking.place not in stops:
+            return Conflict(booking.place.name, ("Missing reservation.",))
     return None
 
 
@@ -82,8 +83,9 @@ def extend_schedule(
         return "Choose the sightseeing round trip or use the crossing to visit Staten Island."
     arrival = schedule.finish_minute(day) + travel.minutes
     start = max(arrival, place.opens_minute)
-    if day.reservation and place == day.reservation.place:
-        start = day.reservation.start_minute
+    booking = next((b for b in day.bookings if b.place == place), None)
+    if booking:
+        start = booking.start_minute
         if start < place.opens_minute:
             return "Reservation starts before opening."
         if arrival > start:

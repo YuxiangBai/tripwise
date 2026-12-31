@@ -68,13 +68,12 @@ class LocalProvider:
                 "available": bool(hours) and not row.get("browse_only"),
             })
         if on in self.booked_places:
-            rows.append(self.booked_places[on])
+            rows.extend(self.booked_places[on])
         if on in self.booked_durations:
-            key, duration = self.booked_durations[on]
+            durations = self.booked_durations[on]
             for row in rows:
-                if row["id"] == key:
-                    row["minutes"] = duration
-                    break
+                if row["id"] in durations:
+                    row["minutes"] = durations[row["id"]]
         return {"origin": self.origin, "starting_points": self.starting_points, "places": rows, "checked_on": self.data["checked_on"]}
 
     def load(self, on: date) -> DayData:

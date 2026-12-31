@@ -16,7 +16,7 @@ from tripwise.google_places import resolve_origin
 from tripwise.models import MustVisits
 from tripwise.lab import Scenario, compare
 from tripwise.storage import SavedTrip, StaleRevision, get_store
-from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_regeneration, preview_trip_delay
+from tripwise.trip import Commitments, PlannedDay, Trip, plan_trip, preview_booking, preview_regeneration, preview_trip_delay
 
 app = FastAPI(title="TripWise", description="One to five days in NYC. Local minutes and US cents.")
 CatalogName = Literal["nyc", "midtown"]
@@ -71,9 +71,21 @@ class DayChoices(Input):
     must_visit: MustVisits = None
     reservation: Booking | None = None
 
+    reservations: list[Booking] = Field(default_factory=list)
+
+    @property
+    def bookings(self):
+        return ([self.reservation] if self.reservation else []) + self.reservations
+
+    @model_validator(mode="after")
+    def distinct_bookings(self):
+        if len({b.place_id for b in self.bookings}) != len(self.bookings):
+            raise ValueError("Choose each reservation venue only once per day.")
+        return self
+
     def commitments(self) -> Commitments:
-        booking = self.reservation
-        return Commitments(self.must_visit, (booking.place_id, booking.start_minute) if booking else None)
+        return Commitments(self.must_visit, additional_reservations=tuple(
+            (b.place_id, b.start_minute) for b in self.bookings))
 
 
 class TripRequest(Preferences):
@@ -101,15 +113,21 @@ class PlanRequest(Preferences, DayChoices):
         return self
 
     def as_trip(self) -> TripRequest:
-        return TripRequest(**self.model_dump(exclude={"must_visit", "reservation", "origin_id"}),
+        return TripRequest(**self.model_dump(exclude={"must_visit", "reservation", "reservations", "origin_id"}),
                            origin_id=self.origin_id if self.origin_id is not None else "grand-central",
-                           days=[DayChoices(must_visit=self.must_visit, reservation=self.reservation)])
+                           days=[DayChoices(must_visit=self.must_visit, reservation=self.reservation, reservations=self.reservations)])
 
 
 class Delay(Input):
     completed: Annotated[int, Field(strict=True, ge=0)]
     delay_minutes: Minute
     spent_cents: Money | None = None
+
+
+class BookingWindow(Input):
+    place_id: str
+    start_minute: Minute
+    end_minute: Minute
 
 
 class Regeneration(Input):
@@ -130,6 +148,8 @@ class Stop(BaseModel):
 
 
 class DayResponse(BaseModel):
+    reservation: Booking | None
+    reservations: list[Booking]
     on: date
     skipped: list[str]
     spent_cents: int
@@ -205,6 +225,8 @@ def describe(day: PlannedDay) -> DayResponse:
             start_minute=visit.start_minute, end_minute=visit.end_minute,
         ))
     return DayResponse(
+        reservation=booking_settings(day.request.bookings[0]) if day.request.bookings else None,
+        reservations=[booking_settings(b) for b in day.request.bookings],
         on=day.on, skipped=sorted(day.skipped), stops=stops, completed=day.completed, spent_cents=day.spent_cents,
         reserved_cents=day.reserved_cents, resume_minute=day.resume_minute,
         total_cents=schedule.total_cents, travel_minutes=schedule.travel_minutes,
@@ -265,16 +287,15 @@ def apply_booking(provider, on, booking):
     if booking.place_id.startswith("booking:"):
         row = reservation_location(booking.place_id)
         row["admission_cents"] = booking.cost_cents or 0
-        provider.booked_places[on] = row
+        provider.booked_places.setdefault(on, []).append(row)
     if booking.end_minute is not None:
-        provider.booked_durations[on] = (booking.place_id, booking.end_minute - booking.start_minute)
+        provider.booked_durations.setdefault(on, {})[booking.place_id] = booking.end_minute - booking.start_minute
 
 
 def saved_provider(store, version, trip):
     provider = catalog_provider(store, version, "ferry" in trip.days[0].request.allowed_modes, trip.origin_id)
     for day in trip.days:
-        fixed = day.request.reservation
-        if fixed:
+        for fixed in day.request.bookings:
             apply_booking(provider, day.on, Booking(**booking_settings(fixed)))
     return provider
 
@@ -298,7 +319,8 @@ def create_trip(request: TripRequest) -> TripResponse:
         raise HTTPException(422, "Unknown attraction ID.")
     for offset, day in enumerate(request.days):
         on = request.on + timedelta(days=offset)
-        apply_booking(provider, on, day.reservation)
+        for booking in day.bookings:
+            apply_booking(provider, on, booking)
         daily_rows = {p["id"]: p for p in provider.for_day(on)["places"]}
         for key in day.commitments().required:
             if key not in daily_rows:
@@ -327,11 +349,14 @@ def lookup(trip_id: str) -> tuple[Trip, int]:
     return prior
 
 
-def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration) -> TripPreview:
+def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay | Regeneration | BookingWindow) -> TripPreview:
     prior, catalog_id = snapshot
     load = saved_provider(get_store(), catalog_id, prior).load
     try:
-        if isinstance(change_request, Regeneration):
+        if isinstance(change_request, BookingWindow):
+            result = preview_booking(prior, day_number - 1, change_request.place_id, change_request.start_minute,
+                                     change_request.end_minute, load=load)
+        elif isinstance(change_request, Regeneration):
             result = preview_regeneration(prior, day_number - 1, skip=change_request.skip, load=load)
         else:
             result = preview_trip_delay(prior, day_number - 1, **change_request.model_dump(), load=load)
@@ -351,6 +376,11 @@ def preview(snapshot: tuple[Trip, int], day_number: int, change_request: Delay |
 def preview_day(trip_id: str, day_number: int, delay: Delay) -> TripPreview:
     """Day numbers start at 1. Spending is cumulative for that day only."""
     return preview(lookup(trip_id), day_number, delay)
+
+
+@app.post("/api/trips/{trip_id}/days/{day_number}/booking")
+def preview_stop_booking(trip_id: str, day_number: int, booking: BookingWindow) -> TripPreview:
+    return preview(lookup(trip_id), day_number, booking)
 
 
 @app.post("/api/trips/{trip_id}/days/{day_number}/regenerate")
@@ -419,9 +449,9 @@ def restore_settings(trip: Trip) -> dict:
     first = trip.days[0]
     days = []
     for day in trip.days:
-        fixed = day.request.reservation
-        booking = booking_settings(fixed) if fixed else None
-        days.append({"must_visit": day.request.must_visit, "reservation": booking})
+        bookings = [booking_settings(b) for b in day.request.bookings]
+        fields = {"reservations": bookings} if len(bookings) > 1 else {"reservation": next(iter(bookings), None)}
+        days.append({"must_visit": day.request.must_visit, **fields})
     return dict(on=first.on.isoformat(), start_minute=first.request.start_minute,
                 end_minute=first.request.end_minute, budget_cents=trip.budget_cents,
                 allowed_modes=sorted(first.request.allowed_modes), excluded=sorted(trip.excluded),

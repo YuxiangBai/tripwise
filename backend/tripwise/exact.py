@@ -36,7 +36,7 @@ def _upper_bound(
     durations, ratings = [], []
     for place in remaining:
         if place.key in required:
-            if day.reservation and place == day.reservation.place and now > day.reservation.start_minute:
+            if any(place == b.place and now > b.start_minute for b in day.bookings):
                 return None
             minutes -= place.duration_minutes
             cents -= place.admission_cents
@@ -80,7 +80,7 @@ def solve_exact(
     scoring = Scoring(day, ratings, style)
     required, optional = candidate_stops(day, places, ratings)
     if (any(key not in places or key in day.excluded for key in required)
-            or day.reservation and places[day.reservation.place.key] != day.reservation.place):
+            or any(places[b.place.key] != b.place for b in day.bookings)):
         return ExactResult(None, None, 0, 0, False)
 
     best = best_score = None

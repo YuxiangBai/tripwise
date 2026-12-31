@@ -1,5 +1,10 @@
 import { defineStore } from 'pinia'
 
+export const bookingsFor = day => day?.reservations ?? (day?.reservation ? [day.reservation] : [])
+export function setBookings(day, bookings) {
+  delete day.reservation
+  day.reservations = bookings
+}
 export const mustSees = day => Array.isArray(day?.must_visit) ? day.must_visit : day?.must_visit ? [day.must_visit] : []
 
 export const money = cents => '$' + (cents / 100).toFixed(cents % 100 ? 2 : 0)

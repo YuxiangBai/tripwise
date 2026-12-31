@@ -10,6 +10,7 @@ from tripwise.catalog import load_midtown
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
 from tripwise.local_search import alternative_route, day_candidates, interactive_day
 from tripwise.models import MODES, DayRequest, Place, Visit, MustVisits, must_ids
+from tripwise.scoring import Scoring
 from tripwise.replan import Preview, remaining_request, replan_after_delay
 
 Loader = Callable[[date], tuple[str, dict[str, Place], TravelTable]]
@@ -19,12 +20,16 @@ Loader = Callable[[date], tuple[str, dict[str, Place], TravelTable]]
 class Commitments:
     must_visit: MustVisits = None
     reservation: tuple[str, int] | None = None
+    additional_reservations: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def bookings(self):
+        return ((self.reservation,) if self.reservation else ()) + self.additional_reservations
 
     @property
     def required(self) -> set[str]:
         keys = set(must_ids(self.must_visit))
-        if self.reservation:
-            keys.add(self.reservation[0])
+        keys.update(key for key, _ in self.bookings)
         return keys
 
 
@@ -79,6 +84,15 @@ def _reserve(day: DayRequest, origin: str, places: Mapping[str, Place],
     if sum(places[key].duration_minutes for key in required) > day.end_minute - day.start_minute:
         if len(required) > 2:
             return Conflict("Required stops", ("The visits alone exceed the time available on this day.",))
+    for first, second in zip(day.bookings, day.bookings[1:]):
+        gap = second.start_minute - first.end_minute
+        if gap < 0:
+            return Conflict(second.place.name, (f"Overlaps {first.place.name} by {-gap} minutes.",))
+        modes = [leg.minutes for leg in travel.get((first.place.key, second.place.key), ())
+                 if leg.mode in day.allowed_modes]
+        if modes and min(modes) > gap:
+            return Conflict(second.place.name, (f"You have {gap} min after {first.place.name}. "
+                                               f"Estimated travel takes at least {min(modes)} min.",))
     costs, failures = [], []
     for order in required_orders(day, origin, sorted(required), places, travel):
         route = evaluate_route(day, origin, [places[k] for k in order], travel)
@@ -115,9 +129,10 @@ def plan_trip(
             if key in excluded:
                 return Conflict(label, (f"{name} is excluded from the trip.",))
         protected.update(choices.required)
-        booking = choices.reservation
+        bookings = tuple(Visit(places[key], start) for key, start in choices.bookings)
         day = DayRequest(start_minute, end_minute, budget_cents, allowed_modes,
-                         choices.must_visit, excluded, Visit(places[booking[0]], booking[1]) if booking else None)
+                         choices.must_visit, excluded, bookings[0] if bookings else None,
+                         additional_reservations=bookings[1:])
         cost = _reserve(day, origin, places, travel, choices.required)
         if isinstance(cost, Conflict):
             return Conflict(f"{label} · {cost.place_name}", cost.reasons)
@@ -174,7 +189,7 @@ def preview_regeneration(
     if skip is None:
         skip = current.skipped
     flexible = {leg.visit.place.key for leg in pending
-                if leg.visit.place.key not in must_ids(day.must_visit) and leg.visit != day.reservation}
+                if leg.visit.place.key not in must_ids(day.must_visit) and leg.visit not in day.bookings}
     if skip - (flexible | current.skipped):
         raise ValueError("Only upcoming optional stops on this day can be skipped.")
     if history and not pending and skip == current.skipped:
@@ -205,6 +220,51 @@ def preview_regeneration(
     updated = replace(trip, days=trip.days[:index] + (changed,) + trip.days[index + 1:])
     return updated, Preview(current.schedule, schedule, current.completed, now, current.spent_cents,
                             "regenerate")
+
+
+def preview_booking(trip: Trip, index: int, place_id: str, start: int, end: int,
+                    *, load: Loader) -> tuple[Trip, Preview] | Conflict:
+    """Pin an upcoming stop to the traveler's ticket window on an isolated day."""
+    current, day = _isolate_day(trip, index)
+    if any(b.place.key == place_id and (b.start_minute, b.end_minute) == (start, end) for b in day.bookings):
+        return Conflict(place_id, ("This booking already has those times.",))
+    history = current.schedule.legs[:current.completed]
+    pending = current.schedule.legs[current.completed:]
+    target = next((leg.visit for leg in pending if leg.visit.place.key == place_id), None)
+    if target is None:
+        raise ValueError("Choose an upcoming stop on this day.")
+    now = current.resume_minute if current.resume_minute is not None else day.start_minute
+    if not now <= start < end <= day.end_minute:
+        return Conflict(target.place.name, ("Choose a booking within the remaining hours of this day.",))
+
+    origin, places, travel = load(current.on)
+    location = history[-1].visit.place.key if history else origin
+    booked = Visit(replace(places[place_id], duration_minutes=end - start), start)
+    places = {**places, place_id: booked.place}
+    bookings = tuple(b for b in day.bookings if b.place.key != place_id) + (booked,)
+    def pin(request):
+        return replace(request, reservation=bookings[0], additional_reservations=bookings[1:])
+    remaining = remaining_request(pin(day), history, now, current.spent_cents)
+    remaining = replace(remaining, excluded=remaining.excluded | current.skipped)
+    required = set(must_ids(remaining.must_visit)) | {b.place.key for b in remaining.bookings}
+    reserved = _reserve(remaining, location, places, travel, required)
+    if isinstance(reserved, Conflict):
+        return reserved
+    schedule = current.schedule
+    if (start, end) != (target.start_minute, target.end_minute):
+        order = [places[leg.visit.place.key] for leg in pending]
+        future = evaluate_route(remaining, location, order, travel,
+                                penalty=Scoring(remaining, trip.ratings, trip.style).penalty)
+        if isinstance(future, Conflict):
+            result = interactive_day(remaining, location, places, travel, trip.ratings, style=trip.style)
+            if isinstance(result, Conflict):
+                return result
+            future = result.schedule
+        schedule = Schedule(history + future.legs, current.spent_cents + future.total_cents)
+    changed = replace(current, request=pin(current.request),
+                      schedule=schedule, reserved_cents=reserved)
+    updated = replace(trip, days=trip.days[:index] + (changed,) + trip.days[index + 1:])
+    return updated, Preview(current.schedule, schedule, current.completed, now, current.spent_cents, "booking")
 
 
 def preview_trip_delay(

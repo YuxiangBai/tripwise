@@ -76,6 +76,12 @@ class DayRequest:
     excluded: frozenset[str] = frozenset()
     reservation: Visit | None = None
     stop_limit: int | None = None
+    additional_reservations: tuple[Visit, ...] = ()
+
+    @property
+    def bookings(self) -> tuple[Visit, ...]:
+        fixed = (self.reservation,) if self.reservation else ()
+        return tuple(sorted(fixed + self.additional_reservations, key=lambda visit: visit.start_minute))
 
     def __post_init__(self):
         if self.stop_limit is not None and self.stop_limit < 0:

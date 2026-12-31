@@ -47,7 +47,7 @@ class Scoring:
         # A relaxed traveler prefers to arrive 15 minutes before a booking.
         shortfall = sum(
             max(0, 15 - leg.wait_minutes) for leg in schedule.legs
-            if leg.visit == self.day.reservation
+            if leg.visit in self.day.bookings
         )
         return (
             schedule.total_cents * weights.per_cent
@@ -59,6 +59,6 @@ class Scoring:
     def score(self, schedule: Schedule) -> int:
         stars = sum(
             self.ratings.get(leg.visit.place.category, 0) for leg in schedule.legs
-            if leg.visit.place.key not in must_ids(self.day.must_visit) and leg.visit != self.day.reservation
+            if leg.visit.place.key not in must_ids(self.day.must_visit) and leg.visit not in self.day.bookings
         )
         return stars * UNITS_PER_STAR - self.penalty(schedule)

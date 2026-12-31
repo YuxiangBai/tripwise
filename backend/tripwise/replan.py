@@ -88,7 +88,8 @@ def remaining_request(day: DayRequest, history: tuple[Leg, ...], now: int, spent
         stop_limit=None if day.stop_limit is None else day.stop_limit - len(history),
         excluded=excluded,
         must_visit=tuple(key for key in must_ids(day.must_visit) if key not in visited),
-        reservation=None if day.reservation and day.reservation.place.key in visited else day.reservation,
+        reservation=None,
+        additional_reservations=tuple(b for b in day.bookings if b.place.key not in visited),
     )
 
 

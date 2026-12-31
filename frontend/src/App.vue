@@ -41,7 +41,7 @@ async function demo() {
     <h2>How it works</h2>
     <ol class="help-list">
       <li>Choose one to five days, daily hours and one trip budget. Choose where each day starts.</li>
-      <li>Rate your interests and choose a pace. Choose multiple must-sees and one fixed reservation per day.</li>
+      <li>Rate your interests and choose a pace. Choose multiple must-sees and fixed reservations per day.</li>
       <li>TripWise reserves money for upcoming commitments, avoids repeat visits and carries unused funds forward.</li>
       <li>Choose Regenerate to try a different route or skip optional stops on one day. Preview the changes before applying them.</li>
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>

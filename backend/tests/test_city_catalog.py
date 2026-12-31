@@ -90,6 +90,89 @@ class CityApiTests(unittest.TestCase):
                              budget_cents=12000, ratings={"nature": 4, "museums": 5, "landmarks": 3},
                              days=[{"must_visit": "met"}])
 
+    def test_preview_ticket_from_itinerary_preserves_progress_other_days_and_saved_original(self):
+        settings = self.settings | {"days": [{"must_visit": ["bryant", "frick"]}, {"must_visit": "met"}]}
+        trip = self.client.post("/api/trips", json=settings).json()
+        path = lambda plan: f"/api/trips/{plan['id']}/days/1"
+        saved = self.client.post("/api/saved-trips", json={"name": "Original", "plan_id": trip["id"]}).json()
+        self.assertNotEqual(trip["days"][0]["stops"][0]["place_id"], "frick")
+        progress = self.client.post(path(trip) + "/replan", json={"completed": 1, "delay_minutes": 5}).json()["preview"]
+        booking = {"place_id": "frick", "start_minute": 840, "end_minute": 930}
+        result = self.client.post(path(progress) + "/booking", json=booking)
+        self.assertEqual(result.status_code, 200, result.text)
+        proposed = result.json()["preview"]
+        day = proposed["days"][0]
+        previous = progress["days"][0]
+        self.assertEqual(day["stops"][0], previous["stops"][0])
+        self.assertEqual((day["completed"], day["spent_cents"]), (1, previous["spent_cents"]))
+        self.assertEqual(proposed["days"][1], progress["days"][1])
+        self.assertLessEqual(proposed["total_cents"], settings["budget_cents"])
+        stop = next(s for s in day["stops"] if s["place_id"] == "frick")
+        self.assertEqual((stop["start_minute"], stop["end_minute"]), (840, 930))
+        saved_path = "/api/saved-trips/" + saved["id"]
+        self.assertIsNone(self.client.get(saved_path).json()["settings"]["days"][0]["reservation"])
+        self.assertEqual(self.client.post(path(proposed) + "/booking", json=booking).status_code, 409)
+        self.assertEqual(self.client.post(path(progress) + "/booking", json=booking | {"end_minute": 839}).status_code, 409)
+        self.assertEqual(self.client.post(path(progress) + "/booking",
+                                          json=booking | {"place_id": day["stops"][0]["place_id"]}).status_code, 422)
+        self.client.put(saved_path, json={"name": "Ticket added", "plan_id": proposed["id"], "revision": saved["revision"]})
+        reopened = self.client.get(saved_path).json()
+        self.assertEqual(reopened["settings"]["days"][0]["reservation"], booking)
+        self.assertEqual(reopened["plan"]["days"], proposed["days"])
+
+    def test_multiple_tickets_persist_and_survive_edits_and_delays(self):
+        first = dict(place_id="moma", start_minute=660, end_minute=720)
+        second = dict(place_id="frick", start_minute=840, end_minute=915)
+        settings = self.settings | {"days": [{"reservations": [second, first]}, {"must_visit": "met"}]}
+        result = self.client.post("/api/trips", json=settings)
+        self.assertEqual(result.status_code, 201, result.text)
+        plan = result.json()
+
+        def check(plan, expected):
+            day = plan["days"][0]
+            self.assertEqual([b["place_id"] for b in day["reservations"]], [b["place_id"] for b in expected])
+            for booking in expected:
+                stop = next(s for s in day["stops"] if s["place_id"] == booking["place_id"])
+                self.assertEqual((stop["start_minute"], stop["end_minute"]),
+                                 (booking["start_minute"], booking["end_minute"]))
+
+        check(plan, [first, second])
+        path = f"/api/trips/{plan['id']}/days/1"
+        updated = second | {"start_minute": 855}
+        edit = self.client.post(path + "/booking", json=updated)
+        self.assertEqual(edit.status_code, 200, edit.text)
+        proposed = edit.json()["preview"]
+        check(proposed, [first, updated])
+        self.assertEqual(proposed["days"][1], plan["days"][1])
+        saved = self.client.post("/api/saved-trips", json={"name": "Two tickets", "plan_id": proposed["id"]}).json()
+        reopened = self.client.get("/api/saved-trips/" + saved["id"]).json()
+        self.assertEqual(reopened["settings"]["days"][0]["reservations"], [first, updated])
+        day = reopened["plan"]["days"][0]
+        count = next(i+1 for i,s in enumerate(day["stops"]) if s["place_id"] == "moma")
+        path = f"/api/trips/{reopened['plan']['id']}/days/1"
+        delay = self.client.post(path + "/replan", json={"completed": count, "delay_minutes": 5})
+        self.assertEqual(delay.status_code, 200, delay.text)
+        check(delay.json()["preview"], [first, updated])
+        for start, message in [(715, "Overlaps"), (721, "You have 1 min")]:
+            res = self.client.post(path + "/booking", json=second | {"start_minute": start})
+            self.assertEqual(res.status_code, 409, res.text)
+            self.assertIn(message, res.text)
+
+    def test_two_outside_reservations_keep_separate_locations_costs_and_durations(self):
+        bookings = [dict(place_id="booking:google:cafe", start_minute=690, end_minute=720, cost_cents=700),
+                    dict(place_id="booking:google:dinner", start_minute=960, end_minute=1035, cost_cents=1800)]
+        def venue(id):
+            lon = -73.977 if id.endswith("cafe") else -73.985
+            return {"id": id, "name": id, "lat": 40.75, "lon": lon, "borough": "Manhattan"}
+        with patch("tripwise.api.resolve_origin", side_effect=venue):
+            response = self.client.post("/api/trips", json=self.settings | {"days": [{"reservations": bookings}]})
+            self.assertEqual(response.status_code, 201, response.text)
+            stops = response.json()["days"][0]["stops"]
+            for b in bookings:
+                stop = next(s for s in stops if s["place_id"] == b["place_id"])
+                self.assertEqual((stop["start_minute"], stop["end_minute"], stop["admission_cents"]),
+                                 (b["start_minute"], b["end_minute"], b["cost_cents"]))
+
     def test_city_and_sample_are_separate(self):
         path = "/api/places?on=2027-01-14"
         rows = self.client.get(path).json()["places"]

@@ -3,7 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import permutations
+from itertools import combinations, islice, permutations
 
 from tripwise.feasibility import Conflict, Schedule, TravelTable, evaluate_route
 from tripwise.models import must_ids, DayRequest, Place
@@ -30,8 +30,7 @@ def candidate_stops(
 ) -> tuple[list[str], list[Place]]:
     """Both search stages use the same required IDs and rated optional places."""
     required = list(must_ids(day.must_visit))
-    if day.reservation and day.reservation.place.key not in required:
-        required.append(day.reservation.place.key)
+    required.extend(b.place.key for b in day.bookings if b.place.key not in required)
 
     optional = [
         place for key, place in sorted(places.items())
@@ -45,8 +44,8 @@ def required_orders(day, origin, required, places, travel):
     if len(required) <= 4:
         yield from permutations(required)
         return
-    booking = day.reservation.place.key if day.reservation else None
-    flexible = sorted(key for key in required if key != booking)
+    fixed = [b.place.key for b in day.bookings]
+    flexible = sorted(key for key in required if key not in fixed)
     nearby = []
     remaining = set(flexible)
     last = origin
@@ -62,8 +61,11 @@ def required_orders(day, origin, required, places, travel):
               sorted(flexible, key=lambda k: places[k].opens_minute), flexible)
     seen = set()
     for order in orders:
-        for pos in range(len(order) + 1 if booking else 1):
-            trial = tuple(order[:pos] + [booking] + order[pos:] if booking else order)
+        # Keep bookings in time order and try inserting flexible stops into the gaps.
+        for positions in islice(combinations(range(len(required)), len(order)), 128):
+            flexible_slots = set(positions)
+            anchors, visits = iter(fixed), iter(order)
+            trial = tuple(next(visits) if i in flexible_slots else next(anchors) for i in range(len(required)))
             if trial not in seen:
                 seen.add(trial)
                 yield trial
