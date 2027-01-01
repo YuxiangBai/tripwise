@@ -21,7 +21,7 @@ function changeView(direction) {
         <div class="hero-copy">
           <h1 id="home-title">Explore NYC<br><em>with TripWise.</em></h1>
           <p>Your must-sees, dinner reservations, and the best way between them. Plan one to five days in New York around what matters to you.</p>
-          <RouterLink to="/plan" class="plan-button">Plan your trip <ArrowRight aria-hidden="true"/></RouterLink>
+          <RouterLink to="/plan?new=1" class="plan-button">Plan a new trip <ArrowRight aria-hidden="true"/></RouterLink>
         </div>
         <div class="view-controls">
           <span aria-live="polite" aria-atomic="true"><MapPin aria-hidden="true"/>{{ views[selected].label }}</span>

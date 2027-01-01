@@ -39,9 +39,9 @@ async function save(copy) {
 </script>
 
 <template>
-  <button class="secondary save-trip" @click="show">
+  <button class="secondary save-trip" :disabled="trip.draftChanged" @click="show">
     <Bookmark v-if="trip.unsaved"/><Check v-else/>
-    {{ !trip.active.saved ? 'Save trip' : trip.unsaved ? 'Save changes' : 'Saved' }}
+    {{ trip.active.saved ? 'Save changes' : 'Save trip' }}
   </button>
   <dialog ref="dialog" class="save-dialog" aria-labelledby="save-title" @cancel="saving && $event.preventDefault()">
     <button type="button" class="icon close" aria-label="Close" :disabled="saving" @click="dialog.close()"><X/></button>

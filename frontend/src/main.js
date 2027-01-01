@@ -19,7 +19,10 @@ const router = createRouter({
   routes: [
     { path: '/', name: 'home', component: Home },
     { path: '/plan', name: 'planner', component: Planner },
-    { path: '/itinerary/:savedId?', name: 'itinerary', component: Itinerary },
+    { path: '/plan/:savedId/edit', name: 'edit-settings', component: Planner },
+    { path: '/itinerary', name: 'itinerary', component: Itinerary },
+    { path: '/itinerary/:savedId', name: 'saved-view', component: Itinerary },
+    { path: '/itinerary/:savedId/edit', name: 'saved-edit', component: Itinerary },
     { path: '/lab', component: AlgorithmLab },
     { path: '/my-trips', component: MyTrips },
     { path: '/:pathMatch(.*)*', redirect: '/' }
@@ -29,20 +32,46 @@ const router = createRouter({
 const pinia = createPinia()
 enableRecovery(useTrip(pinia))
 router.beforeEach(async to => {
-  if (to.name !== 'itinerary') return
   const trip = useTrip(pinia)
   const id = to.params.savedId
-  if (id && trip.active?.saved?.id !== id) {
-    if (trip.unsaved && !window.confirm('Discard the unsaved itinerary and open this saved trip?')) return false
-    try {
-      await trip.openSaved(id)
-    } catch (error) {
-      trip.error = error.message
-      return '/my-trips'
-    }
+  if (to.name === 'planner' && (to.query.new === '1' || trip.active?.saved)) {
+    if (!trip.confirmReplace()) return false
+    trip.$reset()
+    if (to.query.new) return { name: 'planner', replace: true }
   }
-  if (!trip.active) return '/plan'
-  if (!id && trip.active.saved) return trip.itineraryPath
-  await restoreCatalogs(trip.active)
+  if (to.name === 'saved-view') {
+    try {
+      trip.viewed = await trip.readSaved(id)
+    } catch (error) {
+      const cached = trip.viewed?.saved?.id === id ? trip.viewed :
+        trip.active?.saved?.id === id && !trip.unsaved ? trip.active : null
+      if (!cached || !/connect|try again in a moment/i.test(error.message)) {
+        trip.error = error.message
+        return '/my-trips'
+      }
+      await restoreCatalogs(cached)
+      trip.viewed = JSON.parse(JSON.stringify(cached))
+    }
+    return
+  }
+  if (to.name === 'saved-edit' || to.name === 'edit-settings') {
+    if (trip.active?.saved?.id !== id || (trip.viewed?.saved.id === id && !trip.unsaved && !trip.draftChanged)) {
+      if (!trip.confirmReplace()) return false
+      try {
+        trip.beginSavedEdit(trip.viewed?.saved.id === id ? trip.viewed : await trip.readSaved(id))
+      } catch (error) {
+        trip.error = error.message
+        return '/my-trips'
+      }
+    }
+    trip.viewed = null
+    await restoreCatalogs(trip.active)
+    return
+  }
+  if (to.name === 'itinerary') {
+    if (!trip.active) return '/plan'
+    if (trip.active.saved) return trip.itineraryPath
+    await restoreCatalogs(trip.active)
+  }
 })
 createApp(App).use(pinia).use(router).mount('#app')

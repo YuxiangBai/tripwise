@@ -76,19 +76,27 @@ export const loadPlaces = (dates, catalog = 'nyc', ferry = false, originId = '',
 export const useTrip = defineStore('trip', {
   state: () => ({
     step: 0, draftDay: 0, recovered: false, recoveryError: '', draft: newDraft(),
-    active: null, busy: false, error: ''
+    active: null, viewed: null, busy: false, error: ''
   }),
   getters: {
     itineraryPath: state => state.active?.saved ? '/itinerary/' + state.active.saved.id : '/itinerary',
+    plannerPath: state => state.active?.saved ? '/plan/' + state.active.saved.id + '/edit' : '/plan',
+    draftChanged: state => JSON.stringify(state.draft) !== JSON.stringify(state.active?.settings ?? newDraft()),
     unsaved: state => !!state.active && state.active.plan.id !== state.active.savedPlanId
   },
   actions: {
-    async openSaved(id) {
+    confirmReplace() {
+      return !(this.unsaved || this.draftChanged) || window.confirm('Start a different plan and discard your unsaved changes?')
+    },
+    async readSaved(id) {
       const { saved, settings, catalogs, plan } = await request('saved-trips/' + encodeURIComponent(id))
       settings.origin_id ??= catalogs[0].origin.id
-      this.active = { plan, original: plan, settings, catalogs, saved,
+      return { plan, original: plan, settings, catalogs, saved,
         index: saved.selected_day - 1, savedPlanId: plan.id }
-      this.draft = JSON.parse(JSON.stringify(settings))
+    },
+    beginSavedEdit(snapshot) {
+      this.active = JSON.parse(JSON.stringify(snapshot))
+      this.draft = JSON.parse(JSON.stringify(snapshot.settings))
       this.draftDay = 0
       this.step = 0
       this.error = ''
@@ -104,7 +112,7 @@ export const useTrip = defineStore('trip', {
       active.savedPlanId = body.plan_id
       active.original = active.plan
     },
-    async generate(demo = false, catalogs = null) {
+    async generate(demo = false, catalogs = null, editId = null) {
       if (this.busy) return
       this.busy = true
       this.error = ''
@@ -113,7 +121,7 @@ export const useTrip = defineStore('trip', {
         const catalog = demo ? 'midtown' : 'nyc'
         const places = catalogs ?? await loadPlaces(tripDates(settings), catalog, settings.allowed_modes.includes("ferry"), settings.origin_id, settings.days)
         const plan = await request('trips', { ...settings, catalog })
-        const saved = demo ? null : this.active?.saved
+        const saved = editId && this.active?.saved?.id === editId ? this.active.saved : null
         this.active = { plan, original: plan, settings, catalogs: places, index: 0, saved }
         this.draft = JSON.parse(JSON.stringify(settings))
         this.draftDay = 0

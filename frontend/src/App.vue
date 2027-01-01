@@ -29,13 +29,15 @@ async function demo() {
           <FlaskConical/><span><span class="lab-prefix">Algorithm </span>Lab</span>
         </RouterLink>
         <RouterLink class="link library-link" to="/my-trips"><Bookmark/>My trips</RouterLink>
-        <template v-if="route.name !== 'itinerary'">
-          <RouterLink v-if="trip.active" :to="trip.itineraryPath" class="secondary"><Route/> {{ trip.recovered ? 'Resume itinerary' : 'My itinerary' }}</RouterLink>
+        <template v-if="!['itinerary', 'saved-view', 'saved-edit'].includes(route.name)">
+          <RouterLink v-if="route.name === 'edit-settings'" :to="trip.itineraryPath + '/edit'" class="secondary">Back to itinerary</RouterLink>
+          <RouterLink v-else-if="trip.active" :to="trip.active.saved && (trip.unsaved || trip.draftChanged) ? trip.itineraryPath + '/edit' : trip.itineraryPath" class="secondary"><Route/> {{ trip.active.saved ? (trip.unsaved || trip.draftChanged ? 'Resume edits' : 'View saved trip') : 'My itinerary' }}</RouterLink>
+          <RouterLink v-else-if="route.name === 'home' && trip.draftChanged" to="/plan" class="secondary">Resume draft</RouterLink>
           <button v-else-if="route.name === 'planner'" class="secondary" :disabled="trip.busy" @click="demo">
             Try sample trip <LoaderCircle v-if="trip.busy" class="animate-spin"/><ArrowUpRight v-else/>
           </button>
         </template>
-        <RouterLink v-else to="/plan" class="secondary">Edit trip <ArrowUpRight/></RouterLink>
+        <RouterLink v-else-if="route.name !== 'saved-view'" :to="trip.plannerPath" class="secondary">Edit trip details <ArrowUpRight/></RouterLink>
       </div>
     </nav>
   </header>
@@ -54,7 +56,7 @@ async function demo() {
       <li>TripWise reserves money for upcoming commitments, avoids repeat visits and carries unused funds forward.</li>
       <li>Choose Regenerate to try a different route or skip optional stops on one day. Preview the changes before applying them.</li>
       <li>Running late? Choose your last completed stop and preview a revised plan before applying it.</li>
-      <li>Use Save trip to name your plan. Find it in My trips and save again after making changes.</li>
+      <li>Use Save trip to name your plan. My trips opens a saved itinerary for viewing. Choose Edit trip to make changes, then save them.</li>
     </ol>
     <p class="note">The NYC catalog includes browse-only places. The sample uses nine Midtown stops. Hours and travel times are estimates. Routes do not account for every water crossing or subway connection. Some dates may have free time. Saved trips stay on this computer. This browser keeps your current draft and applied itinerary changes. Check venue hours before traveling.</p>
   </dialog>

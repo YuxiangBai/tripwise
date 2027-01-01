@@ -2,12 +2,16 @@ import { request } from './trip'
 
 const key = 'tripwise.working-trip.v1'
 
+function snapshot(itinerary) {
+  if (!itinerary) return null
+  // Rebuild catalogs separately so the browser copy doesn't store Google coordinates.
+  const { catalogs, ...data } = itinerary
+  return data
+}
+
 function workspace(trip) {
-  const { draft, draftDay, step, active } = trip
-  if (!active) return { draft, draftDay, step, active: null }
-  // Rebuild catalogs from the trusted server snapshot; avoid storing Google coordinates.
-  const { catalogs, ...itinerary } = active
-  return { draft, draftDay, step, active: itinerary }
+  const { draft, draftDay, step } = trip
+  return { draft, draftDay, step, active: snapshot(trip.active), viewed: snapshot(trip.viewed) }
 }
 
 function read(storage) {
@@ -27,7 +31,7 @@ export function enableRecovery(trip) {
   const data = read('sessionStorage') ?? read('localStorage')
   if (data) {
     trip.$patch({ draft: data.draft, draftDay: data.draft.days[data.draftDay] ? data.draftDay : 0,
-      step: data.step, active: data.active, recovered: true })
+      step: data.step, active: data.active, viewed: data.viewed?.plan?.days?.length ? data.viewed : null, recovered: true })
   }
   let previous = JSON.stringify(workspace(trip))
   function persist() {

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle, Printer } from 'lucide-vue-next'
 import { bookingsFor, setBookings, mustSees, useTrip, request, prettyDate, money, admission, clock, minutes, styles } from './trip'
@@ -12,7 +12,15 @@ import RouteMap from './RouteMap.vue'
 
 const trip = useTrip()
 const router = useRouter()
-const active = computed(() => trip.active)
+const route = useRoute()
+const viewing = computed(() => route.name === 'saved-view')
+const active = computed(() => viewing.value ? trip.viewed : trip.active)
+async function finishEditing() {
+  if ((trip.unsaved || trip.draftChanged) && !window.confirm('Discard your unsaved edits and view the saved trip?')) return
+  const id = trip.active.saved.id
+  await router.push(trip.itineraryPath)
+  if (route.name === 'saved-view' && trip.viewed?.saved.id === id) trip.beginSavedEdit(trip.viewed)
+}
 const itinerary = computed(() => active.value?.plan)
 const index = computed(() => active.value.index)
 const plan = computed(() => itinerary.value.days[index.value])
@@ -115,7 +123,7 @@ function printTrip() {
   window.print()
 }
 function selectDay(i) {
-  trip.active.index = i
+  active.value.index = i
   selected.value = ''
   reply.value = null
 }
@@ -240,17 +248,25 @@ function reset() {
   <main class="shell itinerary" v-if="active">
     <div class="summary flex items-end justify-between flex-wrap gap-4">
       <div>
-        <div class="eyebrow">{{ prettyDate(plan.on) }} · {{ styles[active.settings.style][0] }}</div>
+        <div class="eyebrow">{{ viewing ? 'Saved trip · ' : route.name === 'saved-edit' ? 'Editing trip · ' : '' }}{{ prettyDate(plan.on) }} · {{ styles[active.settings.style][0] }}</div>
         <h2 class="trip-title">{{ active.saved?.name || (multi ? itinerary.days.length + ' days in NYC' : 'Your day in NYC') }}</h2>
       </div>
       <div class="day-actions flex flex-wrap items-center gap-3">
-        <SaveTrip/>
+        <RouterLink v-if="viewing" :to="route.path + '/edit'" class="primary">{{ trip.active?.saved?.id === active.saved.id && (trip.unsaved || trip.draftChanged) ? 'Resume edits' : 'Edit trip' }}</RouterLink>
+        <SaveTrip v-else/>
+        <button v-if="route.name === 'saved-edit'" type="button" class="link" @click="finishEditing">
+          {{ trip.unsaved || trip.draftChanged ? 'Discard edits' : 'Done editing' }}
+        </button>
         <button type="button" class="secondary" @click="printTrip"><Printer aria-hidden="true"/> Print / Save PDF</button>
-        <button v-if="itinerary.id !== active.original.id" class="link" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
-        <button v-if="!finished || plan.skipped.length" class="secondary" @click="openChange('regenerate')" :disabled="loading"><Shuffle/> Regenerate {{ dayName }}</button>
-        <button v-if="plan.stops.length" class="primary" @click="openChange('delay')" :disabled="loading"><TimerReset/> Running late?</button>
+        <button v-if="!viewing && itinerary.id !== active.original.id" class="link" @click="reset" :disabled="loading"><RotateCcw/> Reset {{ multi ? 'trip' : 'day' }}</button>
+        <button v-if="!viewing && (!finished || plan.skipped.length)" class="secondary" @click="openChange('regenerate')" :disabled="loading"><Shuffle/> Regenerate {{ dayName }}</button>
+        <button v-if="!viewing && plan.stops.length" class="primary" @click="openChange('delay')" :disabled="loading"><TimerReset/> Running late?</button>
       </div>
     </div>
+    <p v-if="!viewing && trip.draftChanged" class="note" role="status">
+      Your trip details have changed. <RouterLink class="link" :to="trip.plannerPath">Return to trip details</RouterLink>
+      and generate the updated itinerary before saving.
+    </p>
     <div v-if="multi" class="trip-totals flex flex-wrap" aria-label="Trip totals">
       <div><small>Trip estimate</small><strong>{{ money(itinerary.total_cents) }} of {{ money(active.settings.budget_cents) }}</strong></div>
       <div><small>Spent so far</small><strong>{{ money(itinerary.spent_cents) }}</strong></div>
@@ -263,7 +279,7 @@ function reset() {
     </p>
     <p v-else-if="active.catalogs[index].locations_unavailable" class="note" role="status">
       Showing your saved itinerary. To recalculate while Google location lookup is unavailable,
-      <RouterLink to="/plan" class="link">edit the trip</RouterLink> and choose built-in locations.
+      <RouterLink :to="active.saved ? '/plan/' + active.saved.id + '/edit' : '/plan'" class="link">edit the trip</RouterLink> and choose built-in locations.
     </p>
     <section v-if="mustSummary.total" class="must-summary" aria-labelledby="must-summary-title">
       <h3 id="must-summary-title">{{ mustSummary.count }} of {{ mustSummary.total }} must-sees scheduled</h3>
@@ -319,11 +335,11 @@ function reset() {
                 <small v-if="isBooked(s.place_id)" class="tag"><LockKeyhole/> Reservation added · {{ clock(s.start_minute) }}</small>
               </div>
             </button>
-            <button v-if="i >= plan.completed && !isMust(s.place_id) && !isBooked(s.place_id)" type="button"
+            <button v-if="!viewing && i >= plan.completed && !isMust(s.place_id) && !isBooked(s.place_id)" type="button"
               class="link" :disabled="loading" @click="openReplacement(s)">Replace stop</button>
-            <button v-if="isBooked(s.place_id) && i >= plan.completed" type="button" class="link" @click="openBooking(s)">Edit booking</button>
+            <button v-if="!viewing && isBooked(s.place_id) && i >= plan.completed" type="button" class="link" @click="openBooking(s)">Edit booking</button>
             <CircleCheck v-if="i < plan.completed" class="done" aria-label="Completed"/>
-            <button v-else class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
+            <button v-else-if="!viewing" class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
               :disabled="loading" @click="openChange('delay', i+1)"><TimerReset/></button>
           </div>
           <aside v-if="selected === s.place_id && schedulingNote" class="schedule-note" aria-label="Scheduling explanation">
@@ -337,7 +353,7 @@ function reset() {
             </span>
             <a :href="bookingPolicies[s.place_id].tickets" target="_blank" rel="noopener noreferrer"
                :aria-label="'Official tickets for ' + s.name">Official tickets ↗</a>
-            <button type="button" class="secondary" :aria-label="'Add booking time for ' + s.name"
+            <button v-if="!viewing" type="button" class="secondary" :aria-label="'Add booking time for ' + s.name"
               :disabled="loading" @click="openBooking(s)">Add booking time</button>
             <small v-if="bookingPolicies[s.place_id].detail">{{ bookingPolicies[s.place_id].detail }}</small>
           </div>

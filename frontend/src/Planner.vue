@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { ArrowLeft, ArrowRight, CalendarDays, CarFront, Check, Clock3, Footprints,
   LoaderCircle, LockKeyhole, MapPin, Minus, Plus, Sparkles, Star, TrainFront, X,
@@ -14,6 +14,7 @@ import RouteMap from './RouteMap.vue'
 const trip = useTrip()
 const { draft, step, error, busy, draftDay: index } = storeToRefs(trip)
 const router = useRouter()
+const route = useRoute()
 const plannerAlert = ref(null)
 watch(error, async message => {
   if (message) {
@@ -329,7 +330,10 @@ async function next() {
       return
     }
   }
-  if (await trip.generate(false, catalogs.value.map((data, i) => withBookings(data, f.days[i])))) router.push(trip.itineraryPath)
+  const editId = route.params.savedId
+  if (await trip.generate(false, catalogs.value.map((data, i) => withBookings(data, f.days[i])), editId)) {
+    router.push(editId ? trip.itineraryPath + '/edit' : trip.itineraryPath)
+  }
 }
 </script>
 
@@ -345,7 +349,7 @@ async function next() {
     <RouteMap v-else-if="catalog" :catalog="mapCatalog" :selected="selected"
               :must="starred" :excluded="draft.excluded" @select="select" />
     <form class="setup" @submit.prevent="next">
-      <p v-if="trip.active?.saved" class="edit-notice">
+      <p v-if="route.name === 'edit-settings'" class="edit-notice">
         Editing <strong>{{ trip.active.saved.name }}</strong>. Generating a new route starts progress over.
         Your saved trip stays unchanged until you save again.
       </p>

@@ -27,23 +27,11 @@ onMounted(() => {
   load()
 })
 
-function mayLeave() {
-  return !trip.unsaved || window.confirm('Discard your unsaved itinerary changes? You can cancel and return to My itinerary to save first.')
-}
 function startNew() {
-  if (!mayLeave()) return
-  trip.$reset()
-  router.push('/plan')
+  router.push('/plan?new=1')
 }
-async function open(row) {
-  if (busy.value || !mayLeave()) return
-  busy.value = true
-  error.value = ''
-  try {
-    await trip.openSaved(row.id)
-    await router.push(trip.itineraryPath)
-  } catch (e) { error.value = e.message }
-  finally { busy.value = false }
+function open(row) {
+  router.push('/itinerary/' + row.id)
 }
 function askDelete(row) {
   target.value = row
@@ -56,6 +44,7 @@ async function remove() {
   try {
     await request('saved-trips/' + row.id + '?revision=' + row.revision, undefined, 'DELETE')
     rows.value = rows.value.filter(item => item.id !== row.id)
+    if (trip.viewed?.saved?.id === row.id) trip.viewed = null
     if (trip.active?.saved?.id === row.id) {
       trip.active.saved = null
       trip.active.savedPlanId = null
@@ -81,7 +70,7 @@ async function remove() {
       <Bookmark/>
       <h2>No saved trips yet</h2>
       <p>Choose Save trip on your itinerary to keep your route, reservations and progress here.</p>
-      <RouterLink class="secondary" :to="trip.active ? trip.itineraryPath : '/plan'">
+      <RouterLink class="secondary" :to="trip.active ? trip.itineraryPath : '/plan?new=1'">
         {{ trip.active ? 'View itinerary' : 'Plan a trip' }}<ArrowRight/>
       </RouterLink>
     </section>
