@@ -40,13 +40,21 @@ function today() {
     String(now.getDate()).padStart(2, '0')].join('-')
 }
 
-function sample() {
+function newDraft() {
   return {
-    origin_id: 'grand-central', on: '2027-01-14', start_minute: 540, end_minute: 1080, budget_cents: 12000,
+    origin_id: '', on: today(), start_minute: 540, end_minute: 1080, budget_cents: 12000,
     allowed_modes: ['walk', 'subway', 'taxi'], style: 'balanced',
     ratings: { museums: 5, nature: 4, history: 4, architecture: 3,
       landmarks: 3, food: 3, entertainment: 2, shopping: 1 },
-    excluded: [], days: [{ must_visit: ['bryant'], reservation: { place_id: 'moma', start_minute: 900 } }]
+    excluded: [], days: [{ must_visit: [], reservation: null }]
+  }
+}
+
+function sample() {
+  return {
+    ...newDraft(), origin_id: 'grand-central', on: '2027-01-12',
+    flexible_must: ['market', 'bryant', 'paley'],
+    days: [{ lunch_minutes: 45 }, { reservation: { place_id: 'moma', start_minute: 900, end_minute: 1005 } }]
   }
 }
 
@@ -67,7 +75,7 @@ export const loadPlaces = (dates, catalog = 'nyc', ferry = false, originId = '',
 
 export const useTrip = defineStore('trip', {
   state: () => ({
-    step: 0, draftDay: 0, recovered: false, recoveryError: '', draft: { ...sample(), on: today(), origin_id: '', days: [{ reservation: null, must_visit: [] }] },
+    step: 0, draftDay: 0, recovered: false, recoveryError: '', draft: newDraft(),
     active: null, busy: false, error: ''
   }),
   getters: {

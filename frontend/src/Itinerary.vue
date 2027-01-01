@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { Clock3, Check, X, Footprints, TrainFront, CarFront, Ship, Star, LockKeyhole, MapPin,
   ArrowRight, LoaderCircle, TimerReset, Receipt, Map as MapIcon, List, CircleCheck, RotateCcw, Shuffle, Printer } from 'lucide-vue-next'
@@ -22,7 +22,52 @@ const isMust = id => mustSees(choices.value).includes(id) || active.value.settin
 const isBooked = id => bookingsFor(choices.value).some(b => b.place_id === id)
 const multi = computed(() => itinerary.value.days.length > 1)
 const dates = computed(() => itinerary.value.days.map(d => d.on))
+const mustSummary = computed(() => {
+  const requested = new Set([...(active.value.settings.flexible_must ?? []), ...active.value.settings.days.flatMap(mustSees)])
+  const groups = itinerary.value.days.map((day, index) => ({
+    index, stops: day.stops.filter(stop => requested.has(stop.place_id))
+  })).filter(group => group.stops.length)
+  const scheduled = new Set(groups.flatMap(group => group.stops.map(stop => stop.place_id)))
+  const names = new Map(active.value.catalogs.flatMap(c => c.places.map(p => [p.id, p.name])))
+  return { total: requested.size, count: scheduled.size, groups,
+    missing: [...requested].filter(id => !scheduled.has(id)).map(id => names.get(id) ?? id) }
+})
+async function showMust(dayIndex, id) {
+  selectDay(dayIndex)
+  showMap.value = false
+  selected.value = id
+  await nextTick()
+  select(id)
+  document.getElementById('stop-' + id)?.focus({ preventScroll: true })
+}
 const selected = ref('')
+const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'long' })
+const schedulingNote = computed(() => {
+  const id = selected.value
+  if (!id || !isMust(id)) return ''
+  const stop = plan.value.stops.find(s => s.place_id === id)
+  if (!stop) return ''
+  const dayName = i => weekday.format(new Date(dates.value[i] + 'T12:00:00'))
+  const date = dayName(index.value)
+  const hours = placeInfo.value.get(id)
+  const closed = active.value.catalogs.flatMap((catalog, i) =>
+    i !== index.value && catalog.places.find(p => p.id === id)?.hours === null ? [dayName(i)] : [])
+  const lines = []
+  if (isBooked(id)) lines.push('Your fixed reservation sets the visit time.')
+  else if (mustSees(choices.value).includes(id)) lines.push('You pinned this must-see to Day ' + (index.value + 1) + '.')
+  else {
+    lines.push('You let TripWise choose the day.')
+    if (closed.length) lines.push(stop.name + ' is closed on ' + closed.join(' and ') + '.')
+  }
+  if (hours?.hours) {
+    const label = hours.hours_kind === 'window' ? 'suggested visiting hours' : 'listed opening hours'
+    lines.push('On ' + date + ', its ' + label + ' are ' + hours.hours.replace('-', '–') + '.')
+  }
+  lines.push('Your visit is scheduled for ' + date + ' from ' + clock(stop.start_minute) + ' to ' + clock(stop.end_minute) + '.')
+  const nextBooking = plan.value.stops.find(s => s.start_minute >= stop.end_minute && isBooked(s.place_id))
+  if (nextBooking) lines.push('Your next reservation is ' + nextBooking.name + ' at ' + clock(nextBooking.start_minute) + '.')
+  return lines.join(' ')
+})
 const showMap = ref(false)
 const mobileLayout = window.matchMedia('(max-width: 850px)')
 const mapRequested = ref(!mobileLayout.matches)
@@ -220,6 +265,16 @@ function reset() {
       Showing your saved itinerary. To recalculate while Google location lookup is unavailable,
       <RouterLink to="/plan" class="link">edit the trip</RouterLink> and choose built-in locations.
     </p>
+    <section v-if="mustSummary.total" class="must-summary" aria-labelledby="must-summary-title">
+      <h3 id="must-summary-title">{{ mustSummary.count }} of {{ mustSummary.total }} must-sees scheduled</h3>
+      <div v-for="group in mustSummary.groups" :key="group.index">
+        <strong>Day {{ group.index + 1 }}</strong>
+        <ul><li v-for="stop in group.stops" :key="stop.place_id">
+          <button type="button" class="link" @click="showMust(group.index, stop.place_id)">{{ stop.name }}</button>
+        </li></ul>
+      </div>
+      <p v-if="mustSummary.missing.length">Still to schedule · {{ mustSummary.missing.join(', ') }}</p>
+    </section>
     <DayTabs :dates="dates" :selected="index" @select="selectDay"/>
     <div class="metrics flex flex-wrap">
       <span><MapPin/>{{ plan.stops.length }} {{ plan.stops.length === 1 ? 'stop' : 'stops' }}</span>
@@ -241,7 +296,7 @@ function reset() {
           <span class="num">S</span>
           <div><small>Start · {{ clock(active.settings.start_minute) }}</small><strong>{{ active.catalogs[index].origin.name }}</strong></div>
         </div>
-        <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id">
+        <article v-for="(s,i) in plan.stops" :key="s.place_id" :id="'stop-' + s.place_id" tabindex="-1">
           <p v-if="plan.resume_minute != null && i === plan.completed" class="note">Resume at {{ clock(plan.resume_minute) }}</p>
           <p v-if="i === lunchIndex && s.arrival_minute >= plan.lunch[1]" class="lunch-row">{{ lunchText }}</p>
           <div class="transfer flex items-center gap-2">
@@ -252,7 +307,8 @@ function reset() {
           </div>
           <p v-if="i === lunchIndex && s.arrival_minute < plan.lunch[1]" class="lunch-row">{{ lunchText }}</p>
           <div class="stop flex items-center gap-2" :class="{ highlighted: selected === s.place_id }">
-            <button class="grow flex items-center gap-3 text-left" @click="selected = s.place_id">
+            <button class="grow flex items-center gap-3 text-left" @click="selected = s.place_id"
+              :aria-expanded="isMust(s.place_id) ? selected === s.place_id : undefined">
               <span class="num">{{ i+1 }}</span>
               <div>
                 <small>{{ clock(s.start_minute) }} – {{ clock(s.end_minute) }} · {{ admission(placeInfo.get(s.place_id) ?? s) }}</small>
@@ -270,6 +326,10 @@ function reset() {
             <button v-else class="icon" :title="'Update progress after ' + s.name" :aria-label="'Update progress after ' + s.name"
               :disabled="loading" @click="openChange('delay', i+1)"><TimerReset/></button>
           </div>
+          <aside v-if="selected === s.place_id && schedulingNote" class="schedule-note" aria-label="Scheduling explanation">
+            <strong>Why this day?</strong>
+            <p>{{ schedulingNote }}</p>
+          </aside>
           <div v-if="bookingPolicies[s.place_id] && !isBooked(s.place_id) && i >= plan.completed"
                class="booking-guidance">
             <span class="booking-status" :class="bookingPolicies[s.place_id].status">
@@ -388,3 +448,14 @@ function reset() {
   </main>
   <PrintItinerary v-if="active" :trip="active"/>
 </template>
+
+<style scoped>
+.schedule-note { margin-top: 6px; padding: 12px 16px; border-left: 3px solid var(--teal); background: var(--soft); border-radius: 6px; }
+.schedule-note p { margin-top: 4px; line-height: 1.5; }
+.must-summary { margin: 16px 0; padding: 14px 18px; border-radius: 12px; background: var(--soft); }
+.must-summary h3 { font-weight: 700; }
+.must-summary > div { display: flex; align-items: baseline; gap: 14px; margin-top: 7px; }
+.must-summary strong { white-space: nowrap; }
+.must-summary ul { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.must-summary button { color: var(--teal); text-decoration: underline; text-underline-offset: 3px; }
+</style>

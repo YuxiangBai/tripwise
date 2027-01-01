@@ -94,6 +94,16 @@ const tripRows = computed(() => catalogs.value.map(c => new Map(c.places.map(p =
 const places = computed(() => (catalogs.value[0]?.places ?? []).map(p =>
   tripRows.value.map(rows => rows.get(p.id)).find(row => row?.available) ?? p))
 const availableOn = (id, i) => tripRows.value[i]?.get(id)?.available
+const movablePins = computed(() => draft.value.days.flatMap((day, i) => mustSees(day).flatMap(id => {
+  const row = tripRows.value[i]?.get(id)
+  if (!row || row.available || bookedDay(id) >= 0) return []
+  const otherDays = dates.value.flatMap((_, j) => j !== i && availableOn(id, j) ? [j + 1] : [])
+  return otherDays.length ? [{ id, name: row.name, day: i + 1, closed: !row.hours, otherDays }] : []
+})))
+function releasePin(id) {
+  setMustDay(id, -1)
+  error.value = ''
+}
 const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short' })
 const tripPrices = computed(() => {
   const prices = new Map()
@@ -310,6 +320,11 @@ async function next() {
     }
     if (closed) {
       selectDay(i)
+      if (movablePins.value.some(pin => pin.id === closed.id && pin.day === i + 1)) {
+        await nextTick()
+        document.getElementById('release-pin-' + closed.id)?.focus()
+        return
+      }
       error.value = 'Day ' + (i + 1) + ' · ' + closed.name + ' is unavailable on this day with your travel choices. Choose another date, place, or way to get there.'
       return
     }
@@ -482,6 +497,11 @@ async function next() {
           <p v-if="draft.excluded.length"><strong>Skipped this trip ({{ draft.excluded.length }})</strong>
             {{ places.filter(p => draft.excluded.includes(p.id)).map(p => p.name).join(', ') }}</p>
         </div>
+        <div v-for="pin in movablePins" :key="pin.id" class="pin-conflict">
+          <p><strong>{{ pin.name }}</strong> is {{ pin.closed ? 'closed' : 'unavailable with your travel choices' }} on Day {{ pin.day }}.
+            Available on {{ pin.otherDays.map(n => 'Day ' + n).join(', ') }}.</p>
+          <button type="button" class="link" :id="'release-pin-' + pin.id" @click="releasePin(pin.id)">Let TripWise choose another day</button>
+        </div>
         <p class="results-count" aria-live="polite">
           {{ visible.length }} of {{ places.length }} places · {{ visible.filter(p => p.available).length }} available during your trip
         </p>
@@ -594,6 +614,8 @@ async function next() {
 
 <style scoped>
 .booking-section { margin: 24px 0; padding: 20px; border: 1px solid var(--faint); border-radius: 16px; background: #fff; }
+.pin-conflict { margin: 12px 0; padding: 12px 14px; background: #fff1e5; border-radius: 9px; }
+.pin-conflict button { margin-top: 6px; text-decoration: underline; }
 .pin-day { margin-top: 8px; font-size: 13px; }
 .pin-day select { margin-left: 6px; padding: 5px; border: 1px solid var(--faint); border-radius: 6px; background: white; }
 .booking-section h3 { font-size: 19px; font-weight: 700; }
